@@ -27,6 +27,7 @@ pub struct Settings {
     pub color: Color,
     pub recent: Vec<Color>,
     pub hidden_from_share: bool,
+    pub dark_board: bool,
     pub collapsed: bool,
     pub screen: usize,
     /// Top left corner of the toolbar, in screen pixels.
@@ -42,10 +43,9 @@ impl Default for Settings {
         let shortcuts = [
             ('1', Action::Draw),
             ('2', Action::Zoom),
-            ('3', Action::Whiteboard),
-            ('4', Action::Blackboard),
-            ('5', Action::PickColor),
-            ('6', Action::Copy),
+            ('3', Action::ToggleBoard),
+            ('4', Action::PickColor),
+            ('5', Action::Copy),
         ]
         .map(|(key, action)| Shortcut { key, action })
         .to_vec();
@@ -59,6 +59,7 @@ impl Default for Settings {
             color: rgb(229, 57, 53),
             recent: Vec::new(),
             hidden_from_share: true,
+            dark_board: true,
             collapsed: false,
             screen: 0,
             toolbar: None,

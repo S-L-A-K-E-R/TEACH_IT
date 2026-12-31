@@ -21,8 +21,7 @@ pub enum Tool {
 pub enum Surface {
     Screen,
     Zoom,
-    Whiteboard,
-    Blackboard,
+    Board,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -30,6 +29,7 @@ pub enum Surface {
 pub enum PanelKind {
     Pens,
     Colors,
+    Board,
 }
 
 /// Every command of the app, whatever triggers it: button, key or menu.
@@ -43,8 +43,10 @@ pub enum Action {
     Colors,
     PickColor,
     Zoom,
-    Whiteboard,
-    Blackboard,
+    /// Opens the board and its choice of dark or light.
+    Board,
+    /// Opens or closes the board at once.
+    ToggleBoard,
     Undo,
     Redo,
     Clear,
@@ -62,6 +64,8 @@ pub struct Model {
     pub popup: Option<PanelKind>,
     /// Panels the user keeps around, each floating where they left it.
     pub pinned: Vec<PanelKind>,
+    /// The board is black rather than white.
+    pub dark_board: bool,
     pub collapsed: bool,
     pub brush: BrushKind,
     pub size: f32,
@@ -82,6 +86,10 @@ pub struct Model {
 
 impl PanelKind {}
 pub const ALL: [PanelKind; 2] = [PanelKind::Pens, PanelKind::Colors];
+impl PanelKind {
+    pub const ALL: [PanelKind; 3] = [PanelKind::Pens, PanelKind::Colors, PanelKind::Board];
+}
+
 impl Model {
     /// Kept panels step aside while the mouse is used for other apps.
     pub fn shows(&self, kind: PanelKind) -> bool {
@@ -97,10 +105,9 @@ impl Action {
             Action::Text => "Type text (T)",
             Action::Erase => "Eraser (E)",
             Action::Colors => "Color",
-            Action::PickColor => "Pick a color from the screen (Ctrl+Shift+5)",
+            Action::PickColor => "Pick a color from the screen (Ctrl+Shift+4)",
             Action::Zoom => "Zoom and draw (Ctrl+Shift+2)",
-            Action::Whiteboard => "Whiteboard (Ctrl+Shift+3)",
-            Action::Blackboard => "Blackboard (Ctrl+Shift+4)",
+            Action::Board | Action::ToggleBoard => "Board, dark or light (Ctrl+Shift+3)",
             Action::Undo => "Undo (Ctrl+Z)",
             Action::Redo => "Redo (Ctrl+Y)",
             Action::Clear => "Erase everything (Delete)",

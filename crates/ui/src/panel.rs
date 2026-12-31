@@ -18,6 +18,9 @@ use teach_core::smoothing::InkPoint;
 
 const PAD: f32 = 12.0;
 const ROW: f32 = 34.0;
+/// Dark board: slate green, easier on the eyes than pure black.
+pub const BLACKBOARD: Color = teach_core::color::rgb(24, 33, 30);
+
 const RIBBON: f32 = 28.0;
 const CORNER: f32 = 26.0;
 const FLOWER: f32 = 80.0;
@@ -25,6 +28,7 @@ const FLOWER: f32 = 80.0;
 fn width(kind: PanelKind) -> f32 {
     match kind {
         PanelKind::Colors => 188.0,
+        PanelKind::Board => 200.0,
         _ => 236.0,
     }
 }
@@ -35,6 +39,8 @@ pub enum Event {
     Size(f32),
     Smoothing(f32),
     CleanShapes,
+    /// The board becomes dark (true) or light.
+    Board(bool),
     Petal(Petal),
     Color(Color),
     Do(Action),
@@ -51,6 +57,8 @@ enum Part {
     Flower,
     /// Colors side by side in one ribbon of glass.
     Ribbon(Vec<Color>),
+    Board(bool),
+    CloseBoard,
     /// Small buttons in the empty corners.
     Dropper,
     Close,
@@ -79,6 +87,57 @@ impl Flow {
             .push((part, bx(PAD, self.y, self.w - 2.0 * PAD, h)));
         self.y += h;
     }
+
+    /// One short ribbon per color family, as many on a row as fit.
+    fn clusters(&mut self, families: &[Vec<Color>]) {
+        let (gap, room) = (7.0, self.w - 2.0 * PAD);
+        // Seven colors, the largest family, fill a row.
+        let step = room / FAMILY_SIZE as f32;
+        let mut x = 0.0;
+        for colors in families {
+            let w = step * colors.len() as f32;
+            if x > 0.0 && x + w > room + 0.1 {
+                x = 0.0;
+                self.y += RIBBON;
+            }
+            self.parts
+                .push((Part::Ribbon(colors.clone()), bx(PAD + x, self.y, w, RIBBON)));
+            x += w + gap;
+        }
+        self.y += RIBBON;
+    }
+}
+
+const FAMILY_SIZE: usize = 7;
+
+/// Sorts colors into families (reds, blues, greys...), each from light to
+/// dark. Families follow the rainbow; `colors` has the newest first.
+fn families(colors: &[Color]) -> Vec<Vec<Color>> {
+    // Where a family ends, in degrees of perceptual hue. The last one, pink,
+    // continues to the start of red.
+    const ENDS: [f32; 8] = [48.0, 80.0, 118.0, 168.0, 222.0, 282.0, 326.0, 370.0];
+    const GREY: usize = ENDS.len();
+    let mut out = vec![Vec::new(); ENDS.len() + 1];
+    for c in colors {
+        let o = c.to_oklch();
+        let mut hue = o.h.to_degrees();
+        if hue < 10.0 {
+            hue += 360.0;
+        }
+        let family = if o.c < 0.03 {
+            GREY
+        } else {
+            ENDS.iter().position(|end| hue < *end).unwrap_or(0)
+        };
+        if out[family].len() < FAMILY_SIZE {
+            out[family].push(*c);
+        }
+    }
+    for f in &mut out {
+        f.sort_by(|a: &Color, b| b.to_oklch().l.total_cmp(&a.to_oklch().l));
+    }
+    out.retain(|f| !f.is_empty());
+    out
 }
 
 fn parts(m: &Model, kind: PanelKind) -> (Vec<(Part, Box2)>, f32) {
@@ -107,6 +166,15 @@ fn parts(m: &Model, kind: PanelKind) -> (Vec<(Part, Box2)>, f32) {
             f.row(Part::Smoothing, 42.0);
             f.row(Part::CleanShapes, ROW);
         }
+        PanelKind::Board => {
+            let half = (w - 2.0 * PAD) / 2.0;
+            for (i, dark) in [true, false].into_iter().enumerate() {
+                let b = bx(PAD + i as f32 * half, f.y, half, 84.0);
+                f.parts.push((Part::Board(dark), b));
+            }
+            f.y += 88.0;
+            f.row(Part::CloseBoard, 30.0);
+        }
         PanelKind::Colors => {
             f.parts
                 .push((Part::Dropper, corner(PAD + FLOWER * 2.0 - CORNER + 10.0)));
@@ -118,8 +186,8 @@ fn parts(m: &Model, kind: PanelKind) -> (Vec<(Part, Box2)>, f32) {
             f.row(Part::Title("Goes well with it"), 19.0);
             f.row(Part::Ribbon(m.petal.companions().to_vec()), RIBBON);
             if !m.recent.is_empty() {
-                f.row(Part::Title("Used in this lesson"), 24.0);
-                f.row(Part::Ribbon(m.recent.clone()), RIBBON);
+                f.row(Part::Title("My colors"), 24.0);
+                f.clusters(&families(&m.recent));
             }
         }
     }
@@ -135,6 +203,7 @@ fn title(kind: PanelKind) -> &'static str {
     match kind {
         PanelKind::Pens => "Pens",
         PanelKind::Colors => "Colors",
+        PanelKind::Board => "Board",
     }
 }
 
@@ -178,6 +247,8 @@ pub fn drag(m: &Model, grab: &Grab, p: Point) -> Option<Event> {
 fn click(part: &Part, x: f32, w: f32) -> Option<Event> {
     match part {
         Part::Brush(b) => Some(Event::Brush(*b)),
+        Part::Board(dark) => Some(Event::Board(*dark)),
+        Part::CloseBoard => Some(Event::Do(Action::Pointer)),
         Part::CleanShapes => Some(Event::CleanShapes),
         Part::Ribbon(colors) => {
             let i = (x / w * colors.len() as f32) as usize;
@@ -232,9 +303,29 @@ fn draw(p: &mut Painter, m: &Model, part: &Part, b: Box2, hover: Option<Point>) 
             let sample = if *kind == m.brush { ink } else { m.color };
             brush_sample(p, *kind, bx(b.x + 104.0, b.y, b.w - 116.0, b.h), sample);
         }
+        Part::Board(dark) => {
+            let ink = back(p, *dark == m.dark_board);
+            let sheet = bx(b.x + 10.0, b.y + 9.0, b.w - 20.0, 46.0);
+            let (paper, chalk, name) = if *dark {
+                (BLACKBOARD, Color::WHITE, "Dark")
+            } else {
+                (Color::WHITE, theme::LIGHT.ink, "Light")
+            };
+            p.round_rect(sheet, 7.0, paper, 1.0);
+            p.round_border(sheet, 7.0, 1.0, theme.faint);
+            brush_sample(p, BrushKind::Pen, sheet.inset(12.0), chalk);
+            let w = teach_core::text::measure(name, 12.5).x;
+            p.text(name, mid.x - w / 2.0, b.y + 69.0, 12.5, ink);
+        }
+        Part::CloseBoard => {
+            back(p, false);
+            let name = "Back to my screen";
+            let w = teach_core::text::measure(name, 12.5).x;
+            p.text(name, mid.x - w / 2.0, mid.y, 12.5, theme.ink);
+        }
         Part::CleanShapes => {
             back(p, false);
-            p.text("Clean up my shapes", b.x + 2.0, mid.y, 12.5, theme.ink);
+            p.text("Make my shapes perfect", b.x + 2.0, mid.y, 12.5, theme.ink);
             switch(p, pt(b.x + b.w - 19.0, mid.y), m.clean_shapes);
         }
         Part::Size => {
@@ -373,6 +464,7 @@ mod tests {
             surface: Surface::Screen,
             popup: None,
             pinned: vec![PanelKind::Colors],
+            dark_board: true,
             collapsed: false,
             brush: BrushKind::Pen,
             size: 5.0,
@@ -380,7 +472,20 @@ mod tests {
             clean_shapes: true,
             color,
             petal: Petal::nearest(color, petal),
-            recent: vec![Color::WHITE, color],
+            recent: [
+                (229, 57, 53),
+                (255, 170, 160),
+                (120, 20, 20),
+                (30, 136, 229),
+                (150, 200, 255),
+                (10, 40, 120),
+                (255, 255, 255),
+                (90, 90, 90),
+                (67, 160, 71),
+                (253, 216, 53),
+            ]
+            .map(|(r, g, b)| teach_core::color::rgb(r, g, b))
+            .to_vec(),
             can_undo: true,
             hidden_from_share: true,
             can_redo: false,
@@ -410,6 +515,14 @@ mod tests {
     }
 
     #[test]
+    fn close_reds_stay_together_and_apart_from_blues() {
+        let f = families(&model().recent);
+        assert_eq!(f[0].len(), 3, "light, plain and dark red");
+        assert_eq!(f[0][0], teach_core::color::rgb(255, 170, 160));
+        assert_eq!(f.iter().map(Vec::len).collect::<Vec<_>>(), [3, 1, 1, 3, 2]);
+    }
+
+    #[test]
     fn the_size_slider_covers_the_whole_range() {
         let m = model();
         let (list, _) = parts(&m, PanelKind::Pens);
@@ -431,7 +544,7 @@ mod tests {
                 crate::toolbar::render(&m, None, 1.5, theme),
                 crate::toolbar::glass(None),
             )];
-            for kind in [PanelKind::Pens] {
+            for kind in PanelKind::ALL {
                 out.push((
                     render(&m, kind, None, 1.5, theme),
                     glass(Some(pt(60.0, 40.0))),
@@ -481,10 +594,10 @@ mod tests {
 
     /// Something to look at through the glass.
     fn lesson(light: bool) -> Image {
-        let mut img = Image::new(2000, 790);
+        let mut img = Image::new(1500, 900);
         for y in 0..img.h {
             for x in 0..img.w {
-                let (u, v) = (x as f32 / 2000.0, y as f32 / 790.0);
+                let (u, v) = (x as f32 / 1500.0, y as f32 / 900.0);
                 let wave = (u * 9.0 + (v * 5.0).sin()).sin() * 0.5 + 0.5;
                 let hue = 3.4 + 2.6 * wave + v;
                 let depth = if light {
@@ -501,7 +614,7 @@ mod tests {
                 if y % 60 > 44 && (x / 7 * 7919 % 13) < 9 && x % 400 < 330 {
                     c = c.mix(if light { Color::BLACK } else { Color::WHITE }, 0.7);
                 }
-                img.data[(y * 2000 + x) as usize] = c.opaque();
+                img.data[(y * 1500 + x) as usize] = c.opaque();
             }
         }
         img

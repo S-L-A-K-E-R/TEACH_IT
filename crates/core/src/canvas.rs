@@ -6,6 +6,7 @@ use crate::color::Color;
 use crate::document::{Change, Document, Item};
 use crate::geom::{pt, IRect, Point, View};
 use crate::image::Image;
+use crate::parallel::in_bands;
 use crate::raster::{over, Mask, Paint};
 use crate::smoothing::InkPoint;
 use crate::text;
@@ -18,18 +19,30 @@ pub enum Background {
         catch_input: bool,
     },
     Solid(Color),
+    /// A board; writing adapts so that it is readable on it.
+    Board {
+        color: Color,
+        dark: bool,
+    },
     /// A picture of the screen, for zooming.
     Picture(Image),
 }
 
 impl Background {
+    fn ink(&self, color: Color) -> Color {
+        match self {
+            Background::Board { dark, .. } => color.readable_on(*dark),
+            _ => color,
+        }
+    }
+
     /// Fills `out` with the background of pixels starting at (`x0`, `y`).
     fn fill_row(&self, out: &mut [u32], x0: i32, y: i32, view: &View) {
         match self {
             Background::Clear { catch_input } => {
                 out.fill(if *catch_input { 0x0100_0000 } else { 0 });
             }
-            Background::Solid(c) => out.fill(c.opaque()),
+            Background::Solid(c) | Background::Board { color: c, .. } => out.fill(c.opaque()),
             Background::Picture(img) => sample_row(img, out, x0, y, view),
         }
     }
@@ -61,6 +74,9 @@ fn blend256(a: u32, b: u32, t: u32) -> u32 {
     let g = ((a & 0x00_FF00) * (256 - t) + (b & 0x00_FF00) * t) >> 8;
     (rb & 0xFF_00FF) | (g & 0x00_FF00)
 }
+
+/// Pixels from which sharing the work between processors pays off.
+const BUSY: usize = 300_000;
 
 /// The unfinished stroke, shape or text.
 struct Wet {
@@ -115,6 +131,10 @@ impl Canvas {
     }
 
     pub fn set_background(&mut self, background: Background) {
+        let board = |b: &Background| matches!(b, Background::Board { .. });
+        if board(&self.background) || board(&background) {
+            self.stale_ink = self.size;
+        }
         self.background = background;
         self.dirty = self.size;
     }
@@ -156,7 +176,7 @@ impl Canvas {
     /// Extends the freehand stroke being drawn with its newest points.
     pub fn grow_wet(&mut self, brush: Option<BrushKind>, color: Color, points: &[InkPoint]) {
         let view = self.view;
-        let (nib, paint) = style_of(brush, color);
+        let (nib, paint) = style_of(brush, self.background.ink(color));
         let wet = self.wet_mut(paint);
         let mut touched = IRect::EMPTY;
         while wet.stamped < points.len() {
@@ -172,7 +192,8 @@ impl Canvas {
     pub fn replace_wet(&mut self, item: &Item, caret: Option<(Point, f32)>) {
         self.reset_wet();
         let view = self.view;
-        let wet = self.wet_mut(paint_of(item));
+        let paint = paint_of(item, &self.background);
+        let wet = self.wet_mut(paint);
         let clip = wet.mask.rect();
         let mut touched = item
             .bounds()
@@ -219,9 +240,10 @@ impl Canvas {
             return;
         }
         let (w, view) = (self.size.x1 as usize, self.view);
+        let on = &self.background;
         let rows = &mut self.ink[area.y0 as usize * w..area.y1 as usize * w];
-        in_bands(rows, w, area, |rows, band| {
-            paint_item(rows, w, band, item, &view)
+        in_bands(rows, w, area, BUSY, |rows, band| {
+            paint_item(rows, w, band, item, &view, on)
         });
     }
 
@@ -239,7 +261,7 @@ impl Canvas {
         let rows = &mut out[dirty.y0 as usize * w..dirty.y1 as usize * w];
         let (ink, wet, view) = (&self.ink, &self.wet, &self.view);
         let background = &self.background;
-        in_bands(rows, w, dirty, |rows, band| {
+        in_bands(rows, w, dirty, BUSY, |rows, band| {
             let (x0, x1) = (band.x0 as usize, band.x1 as usize);
             let mut line = vec![0u32; x1 - x0];
             for (y, row) in (band.y0..band.y1).zip(rows.chunks_exact_mut(w)) {
@@ -275,38 +297,17 @@ impl Canvas {
                     .is_some_and(|b| !view.bounds_to_pixels(b).intersect(&area).is_empty())
             })
             .collect();
+        let on = &self.background;
         let rows = &mut self.ink[area.y0 as usize * w..area.y1 as usize * w];
-        in_bands(rows, w, area, |rows, band| {
+        in_bands(rows, w, area, BUSY, |rows, band| {
             for row in rows.chunks_exact_mut(w) {
                 row[band.x0 as usize..band.x1 as usize].fill(0);
             }
             for item in &visible {
-                paint_item(rows, w, band, item, &view);
+                paint_item(rows, w, band, item, &view, on);
             }
         });
     }
-}
-
-/// Splits rows of a picture between threads when there is enough to do.
-/// `rows` starts at `area.y0`.
-fn in_bands(rows: &mut [u32], w: usize, area: IRect, work: impl Fn(&mut [u32], IRect) + Sync) {
-    let threads = if area.area() < 300_000 {
-        1
-    } else {
-        std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
-    };
-    if threads == 1 {
-        return work(rows, area);
-    }
-    let step = (area.height() as usize).div_ceil(threads);
-    std::thread::scope(|s| {
-        for (i, chunk) in rows.chunks_mut(step * w).enumerate() {
-            let y0 = area.y0 + (i * step) as i32;
-            let band = IRect::new(area.x0, y0, area.x1, y0 + (chunk.len() / w) as i32);
-            let work = &work;
-            s.spawn(move || work(chunk, band));
-        }
-    });
 }
 
 /// Tip and paint of a pen, or of the eraser.
@@ -318,16 +319,16 @@ fn style_of(brush: Option<BrushKind>, color: Color) -> (Nib, Paint) {
     (spec.nib, Paint::pen(color, &spec))
 }
 
-fn paint_of(item: &Item) -> Paint {
+fn paint_of(item: &Item, on: &Background) -> Paint {
     match item {
-        Item::Stroke { brush, color, .. } => style_of(Some(*brush), *color).1,
+        Item::Stroke { brush, color, .. } => style_of(Some(*brush), on.ink(*color)).1,
         Item::Erase { .. } => Paint::eraser(),
-        Item::Text { color, .. } => Paint::solid(*color),
+        Item::Text { color, .. } => Paint::solid(on.ink(*color)),
     }
 }
 
 /// Paints an item over `rows`, full-width rows starting at `clip.y0`.
-fn paint_item(rows: &mut [u32], w: usize, clip: IRect, item: &Item, view: &View) {
+fn paint_item(rows: &mut [u32], w: usize, clip: IRect, item: &Item, view: &View, on: &Background) {
     let Some(b) = item.bounds() else { return };
     let area = view.bounds_to_pixels(b).intersect(&clip);
     if area.is_empty() {
@@ -335,7 +336,7 @@ fn paint_item(rows: &mut [u32], w: usize, clip: IRect, item: &Item, view: &View)
     }
     let mut mask = Mask::new(area);
     stamp_item(&mut mask, item, view);
-    let paint = paint_of(item);
+    let paint = paint_of(item, on);
     for y in area.y0..area.y1 {
         let s = (y - clip.y0) as usize * w;
         let row = &mut rows[s + area.x0 as usize..s + area.x1 as usize];

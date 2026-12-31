@@ -73,15 +73,11 @@ pub fn draw(p: &mut Painter, action: Action, c: Point, size: f32, color: Color) 
             path(&[(10.2, 7.6), (10.2, 12.8)]);
             p.ring(at(10.2, 10.2), 7.6 * k, W * k, color);
         }
-        Action::Whiteboard | Action::Blackboard => {
+        Action::Board | Action::ToggleBoard => {
             path(&[(8.0, 20.5), (10.0, 16.5)]);
             path(&[(16.0, 20.5), (14.0, 16.5)]);
             let board = bx(at(3.0, 4.0).x, at(3.0, 4.0).y, 18.0 * k, 12.5 * k);
-            if action == Action::Whiteboard {
-                p.round_rect(board, 2.0 * k, color, 1.0);
-            } else {
-                p.round_border(board, 2.0 * k, W * k, color);
-            }
+            p.round_border(board, 2.0 * k, W * k, color);
         }
         Action::Undo | Action::Redo => {
             let flip = |x: f32| {

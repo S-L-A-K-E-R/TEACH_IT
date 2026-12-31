@@ -5,6 +5,7 @@
 //! color, so a step always looks like the same step whatever the hue.
 
 use std::f32::consts::TAU;
+use std::sync::OnceLock;
 use teach_core::color::{Color, Oklch};
 use teach_core::geom::{pt, Point};
 
@@ -28,7 +29,7 @@ impl Petal {
         let l = LIGHT + (DARK - LIGHT) * self.depth.powf(BLOOM);
         Oklch {
             l,
-            c: Oklch::max_chroma(l, self.hue) * self.vivid,
+            c: chroma(l, self.hue) * self.vivid,
             h: self.hue,
         }
         .to_color()
@@ -69,6 +70,24 @@ impl Petal {
             .color()
         })
     }
+}
+
+/// Most vivid chroma, from a table: the flower asks for it at every pixel.
+fn chroma(l: f32, hue: f32) -> f32 {
+    const H: usize = 180;
+    const L: usize = 80;
+    static TABLE: OnceLock<Vec<f32>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        (0..=L)
+            .flat_map(|y| (0..H).map(move |x| (y, x)))
+            .map(|(y, x)| Oklch::max_chroma(y as f32 / L as f32, x as f32 / H as f32 * TAU))
+            .collect()
+    });
+    let (y, x) = (l.clamp(0.0, 0.9999) * L as f32, hue / TAU * H as f32);
+    let (y0, x0) = (y as usize, x as usize);
+    let at = |y: usize, x: usize| table[y * H + x % H];
+    let row = |y: usize| at(y, x0) + (at(y, x0 + 1) - at(y, x0)) * x.fract();
+    row(y0) + (row(y0 + 1) - row(y0)) * y.fract()
 }
 
 /// Edge of the flower at an angle, relative to its radius.

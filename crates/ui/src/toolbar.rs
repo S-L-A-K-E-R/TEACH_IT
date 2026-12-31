@@ -23,7 +23,7 @@ const GROUPS: &[&[Action]] = &[
         Action::Erase,
         Action::Colors,
     ],
-    &[Action::Zoom, Action::Whiteboard, Action::Blackboard],
+    &[Action::Zoom, Action::Board],
     &[Action::Undo, Action::Redo, Action::Clear],
     &[Action::Copy, Action::Save],
     &[Action::ToggleHidden, Action::NextScreen, Action::Quit],
@@ -103,8 +103,7 @@ fn is_on(m: &Model, a: Action) -> bool {
         Action::Text => m.tool == Tool::Text,
         Action::Erase => m.tool == Tool::Erase,
         Action::Zoom => m.surface == Surface::Zoom,
-        Action::Whiteboard => m.surface == Surface::Whiteboard,
-        Action::Blackboard => m.surface == Surface::Blackboard,
+        Action::Board => m.surface == Surface::Board,
         Action::Colors => m.shows(PanelKind::Colors),
         _ => false,
     }

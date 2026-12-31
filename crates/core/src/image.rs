@@ -31,15 +31,33 @@ impl Image {
             .iter()
             .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8])
             .collect();
-        let mut out = Vec::new();
-        let mut enc = png::Encoder::new(&mut out, self.w as u32, self.h as u32);
-        enc.set_color(png::ColorType::Rgb);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.set_compression(png::Compression::Fast);
-        // Writing to memory with matching sizes cannot fail.
-        let mut writer = enc.write_header().expect("png header");
-        writer.write_image_data(&rgb).expect("png data");
-        writer.finish().expect("png end");
-        out
+        encode(self.w, self.h, png::ColorType::Rgb, &rgb)
     }
+
+    /// Encodes with transparency.
+    pub fn to_png_with_alpha(&self) -> Vec<u8> {
+        let rgba: Vec<u8> = self
+            .data
+            .iter()
+            .flat_map(|p| {
+                let a = p >> 24;
+                let plain = |c: u32| (((c & 255) * 255 + a / 2) / a.max(1)).min(255) as u8;
+                [plain(p >> 16), plain(p >> 8), plain(*p), a as u8]
+            })
+            .collect();
+        encode(self.w, self.h, png::ColorType::Rgba, &rgba)
+    }
+}
+
+fn encode(w: i32, h: i32, color: png::ColorType, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+    enc.set_color(color);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Fast);
+    // Writing to memory with matching sizes cannot fail.
+    let mut writer = enc.write_header().expect("png header");
+    writer.write_image_data(data).expect("png data");
+    writer.finish().expect("png end");
+    out
 }

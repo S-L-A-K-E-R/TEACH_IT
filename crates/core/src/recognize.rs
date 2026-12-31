@@ -70,11 +70,13 @@ fn ellipse(center: Point, half: Point) -> Vec<Point> {
 /// A straight shaft whose end turns back into a small head, in one stroke.
 fn arrow(points: &[Point]) -> Option<Vec<Vec<Point>>> {
     let start = points[0];
-    let tip_at = (0..points.len()).max_by(|&i, &j| {
-        points[i]
-            .distance(start)
-            .total_cmp(&points[j].distance(start))
-    })?;
+    let far = |i: usize| points[i].distance(start);
+    let farthest = (0..points.len()).map(far).fold(0.0, f32::max);
+    // The pen passes the tip several times; the shaft ends at the first one.
+    let first = (0..points.len()).find(|&i| far(i) > farthest * 0.96)?;
+    let tip_at = (first..points.len())
+        .take_while(|&i| far(i) > farthest * 0.93)
+        .max_by(|&i, &j| far(i).total_cmp(&far(j)))?;
     let tip = points[tip_at];
     let shaft = start.distance(tip);
     let along = tip - start;

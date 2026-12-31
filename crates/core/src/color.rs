@@ -39,6 +39,24 @@ impl Color {
         rgb(m(self.r, o.r), m(self.g, o.g), m(self.b, o.b))
     }
 
+    /// The same writing on a board of the other kind: what would disappear
+    /// (black on black, white on white) is turned around, the rest is kept.
+    pub fn readable_on(self, dark: bool) -> Color {
+        let o = self.to_oklch();
+        let lost = if dark {
+            o.l < 0.42
+        } else {
+            o.l > 0.8 && o.c < 0.05
+        };
+        if lost {
+            let l = 1.0 - o.l * 0.9;
+            let c = o.c.min(Oklch::max_chroma(l, o.h));
+            Oklch { l, c, ..o }.to_color()
+        } else {
+            self
+        }
+    }
+
     pub fn hex(self) -> String {
         format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
     }
@@ -160,6 +178,17 @@ mod tests {
                 "{c:?} {d:?}"
             );
         }
+    }
+
+    #[test]
+    fn writing_stays_readable_on_both_boards() {
+        assert!(Color::BLACK.readable_on(true).to_oklch().l > 0.9);
+        assert!(Color::WHITE.readable_on(false).to_oklch().l < 0.2);
+        let red = rgb(229, 57, 53);
+        assert_eq!(red.readable_on(true), red);
+        assert_eq!(red.readable_on(false), red);
+        let yellow = rgb(253, 216, 53);
+        assert_eq!(yellow.readable_on(false), yellow);
     }
 
     #[test]

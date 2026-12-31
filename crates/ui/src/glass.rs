@@ -8,8 +8,9 @@
 use crate::painter::{bx, round_rect_distance, Box2};
 use crate::theme::{Theme, DARK, LIGHT};
 use teach_core::color::Color;
-use teach_core::geom::{pt, Point};
+use teach_core::geom::{pt, IRect, Point};
 use teach_core::image::Image;
+use teach_core::parallel::in_bands;
 use teach_core::raster::over;
 
 /// Room around every glass body for its shadow, in units.
@@ -90,14 +91,18 @@ pub fn compose(
     let (w, h) = (front.w as f32 / scale, front.h as f32 / scale);
     let body = bx(MARGIN, MARGIN, w - 2.0 * MARGIN, h - 2.0 * MARGIN);
     let radius = glass.radius.min(body.w / 2.0).min(body.h / 2.0);
-    for y in 0..front.h {
-        for x in 0..front.w {
-            let i = (y * front.w + x) as usize;
-            let p = pt((x as f32 + 0.5) / scale, (y as f32 + 0.5) / scale);
-            let lit = glass_pixel(p, body, radius, backdrop, glass, theme, scale);
-            out.data[i] = over(front.data[i], lit);
+    let width = front.w as usize;
+    let area = IRect::of_size(front.w, front.h);
+    in_bands(&mut out.data, width, area, 40_000, |rows, band| {
+        for (y, row) in (band.y0..).zip(rows.chunks_exact_mut(width)) {
+            let above = &front.data[y as usize * width..(y as usize + 1) * width];
+            for (x, (px, front)) in row.iter_mut().zip(above).enumerate() {
+                let p = pt((x as f32 + 0.5) / scale, (y as f32 + 0.5) / scale);
+                let lit = glass_pixel(p, body, radius, backdrop, glass, theme, scale);
+                *px = over(*front, lit);
+            }
         }
-    }
+    });
     out
 }
 
@@ -220,7 +225,7 @@ fn blur_line(line: &[u32], r: usize, mut put: impl FnMut(usize, u32)) {
     for i in 0..n {
         put(
             i,
-            0xFF00_0000 | (sum[0] / k) << 16 | (sum[1] / k) << 8 | sum[2] / k,
+            0xFF00_0000 | ((sum[0] / k) << 16) | ((sum[1] / k) << 8) | (sum[2] / k),
         );
         let (add, sub) = (
             split(at(i as isize + r as isize + 1)),

@@ -19,14 +19,11 @@ const H: i32 = 1080;
 
 fn main() {
     let dir = std::env::args().nth(1).unwrap_or_else(|| ".".into());
-    for (name, surface) in [
-        ("desktop", Surface::Screen),
-        ("blackboard", Surface::Blackboard),
-    ] {
+    for (name, surface) in [("desktop", Surface::Screen), ("blackboard", Surface::Board)] {
         let (background, doc, color) = match surface {
             Surface::Screen => (Background::Picture(desktop()), notes(), rgb(229, 57, 53)),
             _ => (
-                Background::Solid(rgb(24, 33, 30)),
+                Background::Solid(panel::BLACKBOARD),
                 lesson(),
                 rgb(253, 216, 53),
             ),
@@ -103,6 +100,7 @@ fn model(surface: Surface, color: Color) -> Model {
         surface,
         popup: (surface == Surface::Screen).then_some(PanelKind::Pens),
         pinned: vec![PanelKind::Colors],
+        dark_board: true,
         collapsed: false,
         brush: BrushKind::Pen,
         size: 5.0,
@@ -110,12 +108,22 @@ fn model(surface: Surface, color: Color) -> Model {
         clean_shapes: true,
         color,
         petal: Petal::nearest(color, any),
-        recent: vec![
-            color,
-            rgb(30, 136, 229),
-            rgb(67, 160, 71),
-            rgb(253, 216, 53),
-        ],
+        recent: [
+            (229, 57, 53),
+            (255, 170, 160),
+            (150, 24, 24),
+            (30, 136, 229),
+            (150, 200, 255),
+            (10, 40, 120),
+            (67, 160, 71),
+            (170, 220, 120),
+            (253, 216, 53),
+            (142, 68, 205),
+            (255, 255, 255),
+            (90, 90, 90),
+        ]
+        .map(|(r, g, b)| rgb(r, g, b))
+        .to_vec(),
         can_undo: true,
         hidden_from_share: true,
         can_redo: false,

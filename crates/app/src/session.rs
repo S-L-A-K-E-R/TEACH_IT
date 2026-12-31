@@ -6,7 +6,7 @@ use crate::settings::{self, Settings};
 use std::collections::HashMap;
 use teach_core::brush::BrushKind;
 use teach_core::canvas::{Background, Canvas};
-use teach_core::color::{rgb, Color};
+use teach_core::color::Color;
 use teach_core::document::{Document, Item};
 use teach_core::geom::{pt, IRect, Point, View};
 use teach_core::image::Image;
@@ -14,10 +14,9 @@ use teach_core::recognize::recognize;
 use teach_core::smoothing::{InkPoint, StrokeBuilder};
 use teach_core::text;
 use teach_ui::flower::Petal;
-use teach_ui::panel::Event as PanelEvent;
+use teach_ui::panel::{Event as PanelEvent, BLACKBOARD};
 use teach_ui::{Action, Model, PanelKind, Surface, Tool};
 
-const BLACKBOARD: Color = rgb(24, 33, 30);
 const ZOOM_START: f32 = 2.0;
 const ZOOM_MAX: f32 = 12.0;
 const BOARD_ZOOM: (f32, f32) = (0.2, 8.0);
@@ -29,7 +28,8 @@ const SHAPE_SIZE: f32 = 110.0;
 const HELD_SHAPE_SIZE: f32 = 24.0;
 /// Time to confirm closing the app.
 const QUIT_SECONDS: f64 = 4.0;
-const RECENT_COLORS: usize = 8;
+const RECENT_COLORS: usize = 28;
+const BOARD_FILE: &str = "board.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -121,7 +121,7 @@ pub struct Session {
     canvas: Option<Canvas>,
     target: Option<Target>,
     documents: HashMap<(Surface, String), Document>,
-    board_views: HashMap<Surface, View>,
+    board_view: View,
     active: Active,
     animation: Option<Animation>,
     pointer: Point,
@@ -131,6 +131,7 @@ pub struct Session {
     zoom_hint_shown: bool,
     unsaved_board: bool,
     quit_asked: f64,
+    saved_settings: Vec<u8>,
 }
 
 impl Session {
@@ -146,6 +147,7 @@ impl Session {
             surface: Surface::Screen,
             popup: None,
             pinned: settings.pinned.clone(),
+            dark_board: settings.dark_board,
             collapsed: settings.collapsed,
             brush: settings.brush,
             size: settings.size_of(settings.brush),
@@ -166,7 +168,7 @@ impl Session {
             canvas: None,
             target: None,
             documents: HashMap::new(),
-            board_views: HashMap::new(),
+            board_view: View::default(),
             active: Active::None,
             animation: None,
             pointer: pt(0.0, 0.0),
@@ -176,6 +178,7 @@ impl Session {
             zoom_hint_shown: false,
             unsaved_board: false,
             quit_asked: f64::NEG_INFINITY,
+            saved_settings: Vec::new(),
         }
     }
 
@@ -264,8 +267,14 @@ impl Session {
                 host.start_picking();
             }
             Action::Zoom => self.toggle_zoom(host),
-            Action::Whiteboard => self.toggle_board(host, Surface::Whiteboard),
-            Action::Blackboard => self.toggle_board(host, Surface::Blackboard),
+            Action::Board => {
+                let open = self.model.popup == Some(PanelKind::Board);
+                if self.model.surface != Surface::Board {
+                    self.toggle_board(host);
+                }
+                self.model.popup = (!open).then_some(PanelKind::Board);
+            }
+            Action::ToggleBoard => self.toggle_board(host),
             Action::Undo => {
                 if self.is_typing() {
                     self.drop_active();
@@ -315,6 +324,7 @@ impl Session {
                 m.size = s;
                 self.settings.sizes.insert(m.brush, s);
             }
+            PanelEvent::Board(dark) => self.set_dark_board(dark),
             PanelEvent::Smoothing(s) => m.smoothing = s,
             PanelEvent::CleanShapes => m.clean_shapes = !m.clean_shapes,
             PanelEvent::Petal(p) => {
@@ -398,23 +408,22 @@ impl Session {
             Surface::Screen => Background::Clear {
                 catch_input: self.model.tool != Tool::Pointer,
             },
-            Surface::Whiteboard => Background::Solid(Color::WHITE),
-            Surface::Blackboard => Background::Solid(BLACKBOARD),
+            Surface::Board => board_background(self.model.dark_board),
             Surface::Zoom => match picture {
                 Some(p) => Background::Picture(p),
                 None => Background::Solid(Color::BLACK),
             },
         };
         let mut canvas = Canvas::new(w, h, background);
-        if let Some(name) = board_file(surface) {
+        if surface == Surface::Board {
             let key = self.key();
             self.documents.entry(key).or_insert_with(|| {
                 let items: Option<Vec<Item>> = host
-                    .load(name)
+                    .load(BOARD_FILE)
                     .and_then(|d| serde_json::from_slice(&d).ok());
                 Document::from_items(items.unwrap_or_default())
             });
-            canvas.set_view(self.board_views.get(&surface).copied().unwrap_or_default());
+            canvas.set_view(self.board_view);
         }
         self.canvas = Some(canvas);
         self.sync_input(host);
@@ -487,8 +496,8 @@ impl Session {
     fn close_board(&mut self, host: &mut dyn Host) {
         self.animation = None;
         self.save_board(host);
-        if let (Some(c), Some(_)) = (&self.canvas, board_file(self.model.surface)) {
-            self.board_views.insert(self.model.surface, c.view());
+        if self.model.surface == Surface::Board {
+            self.board_view = self.view();
         }
         if self.model.surface == Surface::Zoom {
             let key = self.key();
@@ -496,16 +505,32 @@ impl Session {
         }
     }
 
-    fn toggle_board(&mut self, host: &mut dyn Host, board: Surface) {
+    fn toggle_board(&mut self, host: &mut dyn Host) {
         self.model.popup = None;
-        if self.model.surface == board {
+        if self.model.surface == Surface::Board {
             return self.leave_surface(host);
         }
         self.close_board(host);
         if self.model.tool == Tool::Pointer {
             self.model.tool = Tool::Draw;
         }
-        self.open(host, board, None);
+        self.open(host, Surface::Board, None);
+    }
+
+    /// Same board, other background. Writing stays and stays readable.
+    fn set_dark_board(&mut self, dark: bool) {
+        self.model.dark_board = dark;
+        if self.model.surface == Surface::Board {
+            if let Some(c) = &mut self.canvas {
+                c.set_background(board_background(dark));
+            }
+        }
+        // The pen shows the color it will really write with.
+        let color = self.model.color.readable_on(dark);
+        if color != self.model.color {
+            self.set_color(color);
+        }
+        self.refresh_text();
     }
 
     fn toggle_zoom(&mut self, host: &mut dyn Host) {
@@ -513,7 +538,7 @@ impl Session {
         match self.model.surface {
             Surface::Zoom => return self.leave_surface(host),
             // A board is zoomed in place.
-            Surface::Whiteboard | Surface::Blackboard => {
+            Surface::Board => {
                 let v = self.view();
                 let to = if v.scale == 1.0 {
                     v.zoomed_at(self.pointer, ZOOM_START)
@@ -554,9 +579,9 @@ impl Session {
             // The picture belongs to the old screen.
             Surface::Zoom => self.leave_surface(host),
             Surface::Screen => self.show_screen(host),
-            board => {
+            Surface::Board => {
                 self.close_board(host);
-                self.open(host, board, None);
+                self.open(host, Surface::Board, None);
             }
         }
     }
@@ -962,16 +987,17 @@ impl Session {
         if matches!(self.active, Active::None) {
             self.save_board(host);
         }
+        self.save_settings(host);
     }
 
     fn save_board(&mut self, host: &mut dyn Host) {
-        let Some(name) = board_file(self.model.surface) else {
+        if self.model.surface != Surface::Board {
             return;
-        };
+        }
         if std::mem::take(&mut self.unsaved_board) {
             if let Some(doc) = self.documents.get(&self.key()) {
                 if let Ok(data) = serde_json::to_vec(doc.items()) {
-                    host.store(name, &data);
+                    host.store(BOARD_FILE, &data);
                 }
             }
         }
@@ -981,6 +1007,10 @@ impl Session {
     pub fn save_all(&mut self, host: &mut dyn Host) {
         self.commit_text();
         self.save_board(host);
+        self.save_settings(host);
+    }
+
+    fn save_settings(&mut self, host: &mut dyn Host) {
         let (m, s) = (&self.model, &mut self.settings);
         s.brush = m.brush;
         s.smoothing = m.smoothing;
@@ -988,10 +1018,15 @@ impl Session {
         s.color = m.color;
         s.recent.clone_from(&m.recent);
         s.hidden_from_share = m.hidden_from_share;
+        s.dark_board = m.dark_board;
         s.collapsed = m.collapsed;
         s.pinned.clone_from(&m.pinned);
         s.screen = m.screen;
-        host.store(settings::FILE, &s.to_json());
+        let json = s.to_json();
+        if json != self.saved_settings {
+            host.store(settings::FILE, &json);
+            self.saved_settings = json;
+        }
     }
 
     // ---- helpers ---------------------------------------------------------
@@ -1170,11 +1205,10 @@ impl Session {
     }
 }
 
-fn board_file(surface: Surface) -> Option<&'static str> {
-    match surface {
-        Surface::Whiteboard => Some("whiteboard.json"),
-        Surface::Blackboard => Some("blackboard.json"),
-        _ => None,
+fn board_background(dark: bool) -> Background {
+    Background::Board {
+        color: if dark { BLACKBOARD } else { Color::WHITE },
+        dark,
     }
 }
 

@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
+use teach_core::color::rgb;
 
 struct Fake {
     screen: &'static str,
@@ -135,7 +136,8 @@ fn drawings_stay_while_the_mouse_is_free_again() {
 #[test]
 fn copying_then_pasting_goes_back_to_the_chat() {
     let (mut s, mut h) = start();
-    s.act(&mut h, Action::Whiteboard);
+    s.act(&mut h, Action::Board);
+    s.panel_event(&mut h, PanelKind::Board, PanelEvent::Board(false));
     drag(&mut s, &mut h, Button::Main, &line());
     s.key_down(&mut h, Key::Letter('V'), true, false);
     assert!(!h.pasted, "nothing was copied yet");
@@ -152,14 +154,12 @@ fn copying_then_pasting_goes_back_to_the_chat() {
 #[test]
 fn boards_come_back_after_a_restart() {
     let (mut s, mut h) = start();
-    s.act(&mut h, Action::Blackboard);
+    s.act(&mut h, Action::ToggleBoard);
     drag(&mut s, &mut h, Button::Main, &line());
     s.autosave(&mut h);
     let mut again = Session::new(&mut h);
-    again.act(&mut h, Action::Blackboard);
+    again.act(&mut h, Action::ToggleBoard);
     assert_eq!(items(&again), 1);
-    again.act(&mut h, Action::Whiteboard);
-    assert_eq!(items(&again), 0);
 }
 
 #[test]
@@ -346,4 +346,27 @@ fn closing_takes_two_clicks() {
     s.set_time(121.0);
     s.act(&mut h, Action::Quit);
     assert!(h.quit);
+}
+
+#[test]
+fn switching_the_board_keeps_writing_and_keeps_it_readable() {
+    let (mut s, mut h) = start();
+    s.act(&mut h, Action::Board);
+    assert!(s.model.shows(PanelKind::Board));
+    s.panel_event(&mut h, PanelKind::Board, PanelEvent::Board(false));
+    s.set_color(Color::BLACK);
+    drag(&mut s, &mut h, Button::Main, &line());
+    let mut out = vec![0; 320 * 200];
+    let mut look = |s: &mut Session| {
+        s.compose(&mut out);
+        let at = |x: usize| Color::from_pixel(out[100 * 320 + x]).to_oklch().l;
+        (at(150), at(5))
+    };
+    let (ink, paper) = look(&mut s);
+    assert!(ink < 0.2 && paper > 0.9);
+    s.panel_event(&mut h, PanelKind::Board, PanelEvent::Board(true));
+    let (ink, paper) = look(&mut s);
+    assert!(ink > 0.8 && paper < 0.4);
+    assert!(s.model.color.to_oklch().l > 0.8, "the pen follows");
+    assert_eq!(items(&s), 1);
 }

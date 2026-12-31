@@ -11,6 +11,7 @@ pub mod color;
 pub mod document;
 pub mod geom;
 pub mod image;
+pub mod parallel;
 pub mod raster;
 pub mod recognize;
 pub mod smoothing;
