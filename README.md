@@ -10,7 +10,10 @@ For Windows 10 and 11. The name is provisional.
 
 1. Download `Teach-It.exe` from the
    [releases](https://github.com/S-L-A-K-E-R/TEACH_IT/releases) and open it.
-   There is nothing to install.
+   There is nothing to install. Before the first release, take `teach-it` from
+   the latest successful run on the
+   [Actions page](https://github.com/S-L-A-K-E-R/TEACH_IT/actions/workflows/check.yml)
+   instead (you need to be signed in to GitHub).
 2. Windows may say that it does not know the app, because it is not signed
    yet. Choose **More info**, then **Run anyway**.
 3. A small glass bar appears on the left. Drag it by its top to put it

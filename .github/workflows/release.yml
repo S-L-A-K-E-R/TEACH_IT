@@ -1,10 +1,10 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 prepares a draft release with the app in it.
-# A person checks it and publishes it on GitHub.
+# Started by hand from the Actions page. Prepares a draft release with the app
+# in it, named after the version in Cargo.toml. Nothing is public until a
+# person publishes the draft on GitHub.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -33,6 +33,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           cp target/release/teach-it.exe Teach-It.exe
-          gh release create "$GITHUB_REF_NAME" Teach-It.exe --repo "$GITHUB_REPOSITORY" \
-            --draft --title "Teach It ${GITHUB_REF_NAME#v}" --notes "Download Teach-It.exe and open it."
+          gh release create "v$version" Teach-It.exe --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --draft --title "Teach It $version" \
+            --notes "Download Teach-It.exe and open it."
