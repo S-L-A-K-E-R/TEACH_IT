@@ -4,7 +4,7 @@
 //! `max`, so joints never show, a translucent pen never darkens over itself,
 //! and a line can grow one segment at a time without redrawing the rest.
 
-use crate::brush::{glow_reach, BrushSpec, Nib, Texture};
+use crate::brush::{glow_reach, BrushSpec, Nib};
 use crate::color::{mul255, Color};
 use crate::geom::{pt, IRect, Point};
 use crate::smoothing::InkPoint;
@@ -150,11 +150,8 @@ impl Mask {
 pub struct Paint {
     pub color: Color,
     pub opacity: f32,
-    pub texture: Texture,
+    pub glow: bool,
     pub erase: bool,
-    /// Canvas position of pixel (0, 0) and pixel size, to anchor the grain.
-    pub origin: Point,
-    pub unit: f32,
 }
 
 impl Paint {
@@ -162,43 +159,41 @@ impl Paint {
         Paint {
             color,
             opacity: 1.0,
-            texture: Texture::Solid,
+            glow: false,
             erase: false,
-            origin: pt(0.0, 0.0),
-            unit: 1.0,
         }
     }
 
-    pub fn brush(color: Color, spec: &BrushSpec) -> Paint {
+    pub fn eraser() -> Paint {
+        Paint {
+            erase: true,
+            ..Paint::solid(Color::BLACK)
+        }
+    }
+
+    /// How a pen paints.
+    pub fn pen(color: Color, spec: &BrushSpec) -> Paint {
         Paint {
             opacity: spec.opacity,
-            texture: spec.texture,
+            glow: spec.glow,
             ..Paint::solid(color)
         }
     }
 
-    /// Paints one row of premultiplied pixels starting at pixel (`x`, `y`).
-    pub fn apply_row(&self, dst: &mut [u32], coverage: &[u8], x: i32, y: i32) {
+    /// Paints one row of premultiplied pixels.
+    pub fn apply_row(&self, dst: &mut [u32], coverage: &[u8]) {
         let opacity = (self.opacity * 255.0).round() as u32;
-        for (i, (px, &cov)) in dst.iter_mut().zip(coverage).enumerate() {
+        for (px, &cov) in dst.iter_mut().zip(coverage) {
             if cov == 0 {
                 continue;
             }
-            let mut a = cov as u32;
-            let mut color = self.color;
-            match self.texture {
-                Texture::Solid => {}
-                Texture::Grain => {
-                    let wx = self.origin.x + (x + i as i32) as f32 * self.unit;
-                    let wy = self.origin.y + y as f32 * self.unit;
-                    a = mul255(a, (grain(wx, wy) * 255.0) as u32);
-                }
-                Texture::Glow => {
-                    let core = ((a as f32 / 255.0 - 0.6) / 0.4).clamp(0.0, 1.0);
-                    color = color.mix(Color::WHITE, 0.55 * core);
-                }
-            }
-            a = mul255(a, opacity);
+            let a = mul255(cov as u32, opacity);
+            let color = if self.glow {
+                let core = ((cov as f32 / 255.0 - 0.6) / 0.4).clamp(0.0, 1.0);
+                self.color.mix(Color::WHITE, 0.55 * core)
+            } else {
+                self.color
+            };
             *px = if self.erase {
                 scale(*px, 255 - a)
             } else {
@@ -228,27 +223,6 @@ pub fn scale(p: u32, k: u32) -> u32 {
     rb | ag
 }
 
-/// Paper tooth: two octaves of value noise turned into soft speckles.
-fn grain(x: f32, y: f32) -> f32 {
-    let n = 0.6 * value_noise(x * 0.9, y * 0.9) + 0.4 * value_noise(x * 0.35 + 9.0, y * 0.35);
-    ((n - 0.28) * 3.2).clamp(0.12, 1.0)
-}
-
-fn value_noise(x: f32, y: f32) -> f32 {
-    let (xi, yi) = (x.floor(), y.floor());
-    let (fx, fy) = (x - xi, y - yi);
-    let h = |dx: i32, dy: i32| {
-        let mut n = (xi as i32 + dx)
-            .wrapping_mul(374_761_393)
-            .wrapping_add((yi as i32 + dy).wrapping_mul(668_265_263)) as u32;
-        n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
-        ((n ^ (n >> 16)) & 0xFFFF) as f32 / 65535.0
-    };
-    let top = h(0, 0) + (h(1, 0) - h(0, 0)) * fx;
-    let bottom = h(0, 1) + (h(1, 1) - h(0, 1)) * fx;
-    top + (bottom - top) * fy
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,7 +247,7 @@ mod tests {
             ip(-500.0, -500.0, 9.0),
             ip(500.0, 500.0, 9.0),
             Nib::Round,
-            true,
+            false,
         );
         assert_eq!(m.row(15, 15, 16)[0], 255);
     }

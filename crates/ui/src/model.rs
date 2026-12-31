@@ -4,7 +4,6 @@ use crate::flower::Petal;
 use serde::{Deserialize, Serialize};
 use teach_core::brush::BrushKind;
 use teach_core::color::Color;
-use teach_core::shapes::ShapeKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -12,7 +11,6 @@ pub enum Tool {
     /// Clicks go to the other apps; drawings stay visible.
     Pointer,
     Draw,
-    Shape,
     Text,
     Erase,
 }
@@ -27,12 +25,11 @@ pub enum Surface {
     Blackboard,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PanelKind {
     Pens,
-    Shapes,
     Colors,
-    More,
 }
 
 /// Every command of the app, whatever triggers it: button, key or menu.
@@ -41,7 +38,6 @@ pub enum PanelKind {
 pub enum Action {
     Pointer,
     Draw,
-    Shapes,
     Text,
     Erase,
     Colors,
@@ -54,30 +50,43 @@ pub enum Action {
     Clear,
     Copy,
     Save,
-    More,
     ToggleHidden,
+    NextScreen,
     Quit,
 }
 
 pub struct Model {
     pub tool: Tool,
     pub surface: Surface,
-    pub panel: Option<PanelKind>,
+    /// The panel opened next to the toolbar for a moment.
+    pub popup: Option<PanelKind>,
+    /// Panels the user keeps around, each floating where they left it.
+    pub pinned: Vec<PanelKind>,
     pub collapsed: bool,
     pub brush: BrushKind,
     pub size: f32,
     pub smoothing: f32,
-    pub shape: ShapeKind,
+    /// Rough circles, lines and so on become clean ones.
+    pub clean_shapes: bool,
     pub color: Color,
     pub petal: Petal,
     pub recent: Vec<Color>,
     pub can_undo: bool,
+    pub can_redo: bool,
     /// The toolbar is left out of screen sharing and copies.
     pub hidden_from_share: bool,
-    /// Names of the connected screens.
-    pub screens: Vec<String>,
-    /// The screen to work on; `None` follows the toolbar.
-    pub screen: Option<usize>,
+    /// How many screens are connected, and the one worked on, from 0.
+    pub screens: usize,
+    pub screen: usize,
+}
+
+impl PanelKind {}
+pub const ALL: [PanelKind; 2] = [PanelKind::Pens, PanelKind::Colors];
+impl Model {
+    /// Kept panels step aside while the mouse is used for other apps.
+    pub fn shows(&self, kind: PanelKind) -> bool {
+        self.popup == Some(kind) || (self.tool != Tool::Pointer && self.pinned.contains(&kind))
+    }
 }
 
 impl Action {
@@ -85,7 +94,6 @@ impl Action {
         match self {
             Action::Pointer => "Mouse: use your computer normally (Esc)",
             Action::Draw => "Draw on the screen (Ctrl+Shift+1)",
-            Action::Shapes => "Shapes",
             Action::Text => "Type text (T)",
             Action::Erase => "Eraser (E)",
             Action::Colors => "Color",
@@ -98,8 +106,8 @@ impl Action {
             Action::Clear => "Erase everything (Delete)",
             Action::Copy => "Copy picture for the chat (Ctrl+C)",
             Action::Save => "Save as a picture (Ctrl+S)",
-            Action::More => "More",
-            Action::ToggleHidden => "Hide me from students",
+            Action::ToggleHidden => "Show or hide this toolbar for students",
+            Action::NextScreen => "Work on the next screen",
             Action::Quit => "Close Teach It",
         }
     }

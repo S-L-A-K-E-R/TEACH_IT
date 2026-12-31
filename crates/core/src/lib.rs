@@ -13,6 +13,5 @@ pub mod geom;
 pub mod image;
 pub mod raster;
 pub mod recognize;
-pub mod shapes;
 pub mod smoothing;
 pub mod text;

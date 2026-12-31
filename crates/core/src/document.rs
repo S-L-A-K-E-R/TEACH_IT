@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Item {
-    /// Freehand strokes (`curved`) and the straight outlines of shapes.
+    /// Freehand strokes (`curved`) and the outlines of clean shapes.
     Stroke {
         brush: BrushKind,
         color: Color,
@@ -60,12 +60,15 @@ impl Item {
 #[derive(Debug)]
 enum Undone {
     Add(Item),
+    Replace(Item),
     Clear,
 }
 
 #[derive(Debug)]
 enum Done {
     Add,
+    /// The item that was there before.
+    Replace(Item),
     Clear(Vec<Item>),
 }
 
@@ -114,6 +117,16 @@ impl Document {
         self.undone.clear();
     }
 
+    /// Puts `item` in place of the last one. Undo brings the old one back.
+    pub fn replace_last(&mut self, item: Item) -> Option<Change> {
+        let old = self.items.pop()?;
+        let change = change_between(&old, &item);
+        self.items.push(item);
+        self.done.push(Done::Replace(old));
+        self.undone.clear();
+        Some(change)
+    }
+
     pub fn clear(&mut self) -> Option<Change> {
         if self.items.is_empty() {
             return None;
@@ -129,6 +142,13 @@ impl Document {
                 let item = self.items.pop()?;
                 let change = change_of(&item);
                 self.undone.push(Undone::Add(item));
+                Some(change)
+            }
+            Done::Replace(old) => {
+                let new = self.items.pop()?;
+                let change = change_between(&old, &new);
+                self.items.push(old);
+                self.undone.push(Undone::Replace(new));
                 Some(change)
             }
             Done::Clear(items) => {
@@ -147,6 +167,13 @@ impl Document {
                 self.done.push(Done::Add);
                 Some(change)
             }
+            Undone::Replace(new) => {
+                let old = self.items.pop()?;
+                let change = change_between(&old, &new);
+                self.items.push(new);
+                self.done.push(Done::Replace(old));
+                Some(change)
+            }
             Undone::Clear => {
                 self.done.push(Done::Clear(std::mem::take(&mut self.items)));
                 Some(Change::Everything)
@@ -157,6 +184,15 @@ impl Document {
 
 fn change_of(item: &Item) -> Change {
     item.bounds().map_or(Change::Everything, Change::Area)
+}
+
+fn change_between(a: &Item, b: &Item) -> Change {
+    match (a.bounds(), b.bounds()) {
+        (Some(a), Some(b)) => {
+            Bounds::around([a.min, a.max, b.min, b.max]).map_or(Change::Everything, Change::Area)
+        }
+        _ => Change::Everything,
+    }
 }
 
 #[cfg(test)]
@@ -193,6 +229,21 @@ mod tests {
         d.add(dot(3.0));
         assert!(!d.can_redo());
         assert_eq!(d.items().len(), 3);
+    }
+
+    #[test]
+    fn undoing_a_replacement_gives_the_original_back() {
+        let mut d = Document::default();
+        d.add(dot(1.0));
+        d.replace_last(dot(9.0));
+        d.undo();
+        assert_eq!(d.items().len(), 1);
+        assert!(d.items()[0].bounds().unwrap().max.x < 5.0);
+        d.redo();
+        assert!(d.items()[0].bounds().unwrap().max.x > 5.0);
+        d.undo();
+        d.undo();
+        assert!(d.is_empty());
     }
 
     #[test]

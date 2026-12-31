@@ -8,12 +8,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BrushKind {
+    /// Even line, for writing.
     Pen,
-    Marker,
-    Ink,
-    Pencil,
-    Calligraphy,
+    /// Thins out when quick, with pointed ends.
+    Brush,
     Highlighter,
+    /// A bright core with a soft halo.
     Neon,
 }
 
@@ -28,21 +28,12 @@ pub enum Nib {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Texture {
-    Solid,
-    /// Paper grain that lets the background through.
-    Grain,
-    /// A bright core with a soft halo.
-    Glow,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct BrushSpec {
     pub name: &'static str,
     pub nib: Nib,
-    pub texture: Texture,
     pub opacity: f32,
+    pub glow: bool,
     /// How much pen pressure changes the width (0 = not at all).
     pub pressure: f32,
     /// How much quick movements thin the line (0 = not at all).
@@ -54,12 +45,9 @@ pub struct BrushSpec {
 }
 
 impl BrushKind {
-    pub const ALL: [BrushKind; 7] = [
+    pub const ALL: [BrushKind; 4] = [
         BrushKind::Pen,
-        BrushKind::Marker,
-        BrushKind::Ink,
-        BrushKind::Pencil,
-        BrushKind::Calligraphy,
+        BrushKind::Brush,
         BrushKind::Highlighter,
         BrushKind::Neon,
     ];
@@ -68,12 +56,12 @@ impl BrushKind {
         let base = BrushSpec {
             name: "",
             nib: Nib::Round,
-            texture: Texture::Solid,
             opacity: 1.0,
+            glow: false,
             pressure: 0.0,
             speed: 0.0,
             taper: 0.0,
-            sizes: (1.0, 40.0),
+            sizes: (1.0, 60.0),
             default_size: 5.0,
         };
         match self {
@@ -82,38 +70,12 @@ impl BrushKind {
                 pressure: 0.35,
                 ..base
             },
-            BrushKind::Marker => BrushSpec {
-                name: "Marker",
-                sizes: (6.0, 90.0),
-                default_size: 16.0,
-                ..base
-            },
-            BrushKind::Ink => BrushSpec {
-                name: "Ink brush",
+            BrushKind::Brush => BrushSpec {
+                name: "Brush",
                 pressure: 0.85,
                 speed: 0.6,
                 taper: 3.0,
                 sizes: (3.0, 70.0),
-                default_size: 14.0,
-                ..base
-            },
-            BrushKind::Pencil => BrushSpec {
-                name: "Pencil",
-                texture: Texture::Grain,
-                opacity: 0.9,
-                pressure: 0.5,
-                speed: 0.15,
-                sizes: (2.0, 30.0),
-                ..base
-            },
-            BrushKind::Calligraphy => BrushSpec {
-                name: "Calligraphy",
-                nib: Nib::Flat {
-                    angle: -std::f32::consts::FRAC_PI_4,
-                    ratio: 0.18,
-                },
-                pressure: 0.2,
-                sizes: (4.0, 60.0),
                 default_size: 14.0,
                 ..base
             },
@@ -130,7 +92,7 @@ impl BrushKind {
             },
             BrushKind::Neon => BrushSpec {
                 name: "Neon",
-                texture: Texture::Glow,
+                glow: true,
                 pressure: 0.3,
                 sizes: (2.0, 40.0),
                 default_size: 6.0,
@@ -151,11 +113,12 @@ impl BrushSpec {
         (size * 0.5 * press * quick).max(0.3)
     }
 
-    /// How far paint can reach from the center line, for a given radius.
+    /// How far paint reaches from the center line, for a given radius.
     pub fn reach(&self, radius: f32) -> f32 {
-        match self.texture {
-            Texture::Glow => radius + glow_reach(radius),
-            _ => radius,
+        if self.glow {
+            radius + glow_reach(radius)
+        } else {
+            radius
         }
     }
 }

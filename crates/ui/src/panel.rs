@@ -7,33 +7,38 @@ use crate::flower::{self, Petal};
 use crate::glass::Glass;
 use crate::icons;
 use crate::model::{Action, Model, PanelKind};
-use crate::painter::{bx, Box2, Painter};
+use crate::painter::{bx, gloss, Box2, Painter};
 use crate::theme::{self, Theme};
 use teach_core::brush::BrushKind;
 use teach_core::color::Color;
 use teach_core::geom::{pt, Point};
 use teach_core::image::Image;
 use teach_core::raster::Paint;
-use teach_core::shapes::ShapeKind;
 use teach_core::smoothing::InkPoint;
 
 const PAD: f32 = 12.0;
-const WIDTH: f32 = 236.0;
-const INNER: f32 = WIDTH - 2.0 * PAD;
 const ROW: f32 = 34.0;
-const FLOWER: f32 = 102.0;
+const RIBBON: f32 = 28.0;
+const CORNER: f32 = 26.0;
+const FLOWER: f32 = 80.0;
+
+fn width(kind: PanelKind) -> f32 {
+    match kind {
+        PanelKind::Colors => 188.0,
+        _ => 236.0,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
     Brush(BrushKind),
     Size(f32),
     Smoothing(f32),
-    Shape(ShapeKind),
+    CleanShapes,
     Petal(Petal),
     Color(Color),
-    /// `None` follows the toolbar.
-    Screen(Option<usize>),
     Do(Action),
+    Close,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -42,21 +47,19 @@ enum Part {
     Brush(BrushKind),
     Size,
     Smoothing,
-    Shape(ShapeKind),
+    CleanShapes,
     Flower,
-    Vivid,
-    Swatch(Color),
-    Screen(Option<usize>, String),
-    Command(Action),
+    /// Colors side by side in one ribbon of glass.
+    Ribbon(Vec<Color>),
+    /// Small buttons in the empty corners.
+    Dropper,
+    Close,
 }
 
 impl Part {
     /// Parts that follow the mouse while it is held.
     fn slides(&self) -> bool {
-        matches!(
-            self,
-            Part::Size | Part::Smoothing | Part::Flower | Part::Vivid
-        )
+        matches!(self, Part::Size | Part::Smoothing | Part::Flower)
     }
 }
 
@@ -65,32 +68,35 @@ impl Part {
 pub struct Grab(Part, Box2);
 
 struct Flow {
+    w: f32,
     y: f32,
     parts: Vec<(Part, Box2)>,
 }
 
 impl Flow {
     fn row(&mut self, part: Part, h: f32) {
-        self.parts.push((part, bx(PAD, self.y, INNER, h)));
+        self.parts
+            .push((part, bx(PAD, self.y, self.w - 2.0 * PAD, h)));
         self.y += h;
-    }
-
-    fn swatches(&mut self, colors: &[Color], per_row: usize) {
-        let step = INNER / per_row as f32;
-        for (i, c) in colors.iter().enumerate() {
-            let x = PAD + (i % per_row) as f32 * step;
-            let y = self.y + (i / per_row) as f32 * step;
-            self.parts.push((Part::Swatch(*c), bx(x, y, step, step)));
-        }
-        self.y += colors.len().div_ceil(per_row) as f32 * step;
     }
 }
 
 fn parts(m: &Model, kind: PanelKind) -> (Vec<(Part, Box2)>, f32) {
+    let w = width(kind);
     let mut f = Flow {
+        w,
         y: PAD,
         parts: Vec::new(),
     };
+    let corner = |y: f32| bx(w - CORNER - 7.0, y, CORNER, CORNER);
+    if m.pinned.contains(&kind) {
+        f.parts.push((Part::Close, corner(7.0)));
+        if kind != PanelKind::Colors {
+            f.row(Part::Title(title(kind)), 26.0);
+            f.parts[1].1.w -= CORNER;
+            f.y += 2.0;
+        }
+    }
     match kind {
         PanelKind::Pens => {
             for b in BrushKind::ALL {
@@ -99,49 +105,22 @@ fn parts(m: &Model, kind: PanelKind) -> (Vec<(Part, Box2)>, f32) {
             f.y += 6.0;
             f.row(Part::Size, 42.0);
             f.row(Part::Smoothing, 42.0);
-        }
-        PanelKind::Shapes => {
-            let cell = INNER / 3.0;
-            for (i, s) in ShapeKind::ALL.iter().enumerate() {
-                let (col, row) = ((i % 3) as f32, (i / 3) as f32);
-                f.parts.push((
-                    Part::Shape(*s),
-                    bx(PAD + col * cell, f.y + row * 56.0, cell, 56.0),
-                ));
-            }
-            f.y += ShapeKind::ALL.len().div_ceil(3) as f32 * 56.0 + 6.0;
-            f.row(Part::Size, 42.0);
+            f.row(Part::CleanShapes, ROW);
         }
         PanelKind::Colors => {
-            f.row(Part::Flower, FLOWER * 2.0 + 6.0);
-            f.row(Part::Vivid, 40.0);
-            f.swatches(&theme::BASICS, 8);
-            f.row(Part::Title("Goes well with it"), 24.0);
-            f.swatches(&m.petal.companions(), 8);
+            f.parts
+                .push((Part::Dropper, corner(PAD + FLOWER * 2.0 - CORNER + 10.0)));
+            f.row(Part::Flower, FLOWER * 2.0 + 4.0);
+            f.y += 8.0;
+            f.row(Part::Ribbon(theme::BASICS.to_vec()), RIBBON);
+            f.row(Part::Title("Softer versions"), 19.0);
+            f.row(Part::Ribbon(m.petal.softer().to_vec()), RIBBON);
+            f.row(Part::Title("Goes well with it"), 19.0);
+            f.row(Part::Ribbon(m.petal.companions().to_vec()), RIBBON);
             if !m.recent.is_empty() {
                 f.row(Part::Title("Used in this lesson"), 24.0);
-                f.swatches(&m.recent[..m.recent.len().min(8)], 8);
+                f.row(Part::Ribbon(m.recent.clone()), RIBBON);
             }
-            f.y += 6.0;
-            f.row(Part::Command(Action::PickColor), ROW);
-        }
-        PanelKind::More => {
-            for a in [Action::Redo, Action::Save, Action::Clear] {
-                f.row(Part::Command(a), ROW);
-            }
-            f.row(Part::Command(Action::ToggleHidden), ROW);
-            if m.screens.len() > 1 {
-                f.row(Part::Title("Work on"), 24.0);
-                f.row(
-                    Part::Screen(None, "The screen with this toolbar".into()),
-                    30.0,
-                );
-                for (i, name) in m.screens.iter().enumerate() {
-                    f.row(Part::Screen(Some(i), name.clone()), 30.0);
-                }
-            }
-            f.y += 4.0;
-            f.row(Part::Command(Action::Quit), ROW);
         }
     }
     (f.parts, f.y + PAD)
@@ -149,19 +128,34 @@ fn parts(m: &Model, kind: PanelKind) -> (Vec<(Part, Box2)>, f32) {
 
 /// Width and height in units.
 pub fn size(m: &Model, kind: PanelKind) -> Point {
-    pt(WIDTH, parts(m, kind).1)
+    pt(width(kind), parts(m, kind).1)
 }
 
-/// Mouse button pressed. Keep the returned grab and feed it to [`drag`].
+fn title(kind: PanelKind) -> &'static str {
+    match kind {
+        PanelKind::Pens => "Pens",
+        PanelKind::Colors => "Colors",
+    }
+}
+
+fn part_at(m: &Model, kind: PanelKind, p: Point) -> Option<(Part, Box2)> {
+    parts(m, kind).0.into_iter().find(|(part, b)| {
+        let round = *part != Part::Flower || p.distance(b.center()) < FLOWER + 3.0;
+        b.contains(p) && round && !matches!(part, Part::Title(_))
+    })
+}
+
+/// Mouse button pressed. Nothing at all means the panel itself was grabbed,
+/// to be moved around. Keep the returned grab and feed it to [`drag`].
 pub fn press(m: &Model, kind: PanelKind, p: Point) -> (Option<Event>, Option<Grab>) {
-    let Some((part, b)) = parts(m, kind).0.into_iter().find(|(_, b)| b.contains(p)) else {
+    let Some((part, b)) = part_at(m, kind, p) else {
         return (None, None);
     };
     if part.slides() {
         let grab = Grab(part, b);
         (drag(m, &grab, p), Some(grab))
     } else {
-        (click(&part), None)
+        (click(&part, p.x - b.x, b.w), None)
     }
 }
 
@@ -176,26 +170,21 @@ pub fn drag(m: &Model, grab: &Grab, p: Point) -> Option<Event> {
             Some(Event::Size(lo * (hi / lo).powf(t)))
         }
         Part::Smoothing => Some(Event::Smoothing(t)),
-        Part::Flower => Some(Event::Petal(flower::at(
-            p - b.center(),
-            FLOWER,
-            m.petal.vivid,
-        ))),
-        Part::Vivid => Some(Event::Petal(Petal {
-            vivid: t,
-            ..m.petal
-        })),
+        Part::Flower => Some(Event::Petal(flower::at(p - b.center(), FLOWER))),
         _ => None,
     }
 }
 
-fn click(part: &Part) -> Option<Event> {
+fn click(part: &Part, x: f32, w: f32) -> Option<Event> {
     match part {
         Part::Brush(b) => Some(Event::Brush(*b)),
-        Part::Shape(s) => Some(Event::Shape(*s)),
-        Part::Swatch(c) => Some(Event::Color(*c)),
-        Part::Screen(s, _) => Some(Event::Screen(*s)),
-        Part::Command(a) => Some(Event::Do(*a)),
+        Part::CleanShapes => Some(Event::CleanShapes),
+        Part::Ribbon(colors) => {
+            let i = (x / w * colors.len() as f32) as usize;
+            colors.get(i).copied().map(Event::Color)
+        }
+        Part::Dropper => Some(Event::Do(Action::PickColor)),
+        Part::Close => Some(Event::Close),
         _ => None,
     }
 }
@@ -210,15 +199,17 @@ pub fn glass(light: Option<Point>) -> Glass {
 
 pub fn render(m: &Model, kind: PanelKind, hover: Option<Point>, scale: f32, theme: Theme) -> Image {
     let (parts, h) = parts(m, kind);
-    let mut p = Painter::new(WIDTH, h, scale, theme);
+    let mut p = Painter::new(width(kind), h, scale, theme);
+    let hot = hover.and_then(|q| part_at(m, kind, q));
     for (part, b) in &parts {
-        let hot = hover.is_some_and(|q| b.contains(q));
-        draw(&mut p, m, part, *b, hot);
+        let hot = hot.as_ref().is_some_and(|(_, h)| h == b);
+        draw(&mut p, m, part, *b, hover.filter(|_| hot));
     }
     p.image
 }
 
-fn draw(p: &mut Painter, m: &Model, part: &Part, b: Box2, hot: bool) {
+fn draw(p: &mut Painter, m: &Model, part: &Part, b: Box2, hover: Option<Point>) {
+    let hot = hover.is_some();
     let mid = b.center();
     let theme = p.theme;
     let back = |p: &mut Painter, on: bool| {
@@ -241,66 +232,68 @@ fn draw(p: &mut Painter, m: &Model, part: &Part, b: Box2, hot: bool) {
             let sample = if *kind == m.brush { ink } else { m.color };
             brush_sample(p, *kind, bx(b.x + 104.0, b.y, b.w - 116.0, b.h), sample);
         }
-        Part::Shape(kind) => {
-            let ink = back(p, *kind == m.shape);
-            icons::shape(p, *kind, pt(mid.x, b.y + 21.0), 20.0, ink);
-            let w = teach_core::text::measure(kind.name(), 10.5).x;
-            p.text(kind.name(), mid.x - w / 2.0, b.y + 45.0, 10.5, ink);
+        Part::CleanShapes => {
+            back(p, false);
+            p.text("Clean up my shapes", b.x + 2.0, mid.y, 12.5, theme.ink);
+            switch(p, pt(b.x + b.w - 19.0, mid.y), m.clean_shapes);
         }
         Part::Size => {
             let (lo, hi) = m.brush.spec().sizes;
             let t = (m.size / lo).ln() / (hi / lo).ln();
-            slider(p, b, "Size", &format!("{:.0}", m.size), t, None);
+            slider(p, b, "Size", &format!("{:.0}", m.size), t);
         }
         Part::Smoothing => {
             let v = format!("{:.0}%", m.smoothing * 100.0);
-            slider(p, b, "Smooth my drawing", &v, m.smoothing, None);
+            slider(p, b, "Smooth my drawing", &v, m.smoothing);
         }
         Part::Flower => {
-            let (vivid, px) = (m.petal.vivid, 1.0 / p.scale);
-            p.shade(b, |q| flower::shade(q - mid, FLOWER, vivid, px));
+            let px = 1.0 / p.scale;
+            p.shade(b, |q| flower::shade(q - mid, FLOWER, px));
             let at = mid + flower::position(m.petal, FLOWER);
-            p.disc(at, 12.0, Color::WHITE);
-            p.bead(at, 10.0, m.color);
+            p.chip(bx(at.x - 11.0, at.y - 11.0, 22.0, 22.0), m.color);
         }
-        Part::Vivid => {
-            let t = m.petal.vivid;
-            slider(p, b, "Soft", "Vivid", t, Some(m.petal));
-        }
-        Part::Swatch(c) => {
-            let r = b.w / 2.0 - if hot { 1.5 } else { 3.0 };
-            p.bead(mid, r, *c);
-            if *c == m.color {
-                p.ring(mid, r + 2.5, 2.0, theme::GLOW_A);
+        Part::Dropper | Part::Close => {
+            if hot {
+                p.hover(b, 9.0);
             }
-        }
-        Part::Screen(which, name) => {
-            back(p, false);
-            let on = *which == m.screen;
-            let c = pt(b.x + 14.0, mid.y);
-            p.ring(c, 6.5, 1.5, if on { theme::GLOW_A } else { theme.soft });
-            if on {
-                p.disc(c, 3.5, theme::GLOW_A);
-            }
-            p.text(name, b.x + 30.0, mid.y, 12.5, theme.ink);
-        }
-        Part::Command(a) => {
-            back(p, false);
-            let (name, keys) = match a.label().split_once(" (") {
-                Some((n, k)) => (n, k.trim_end_matches(')')),
-                None => (a.label(), ""),
+            let (icon, size, ink) = match part {
+                Part::Dropper => (Action::PickColor, 18.0, theme.ink),
+                _ => (Action::Quit, 13.0, theme.soft),
             };
-            // A long name and its keys do not both fit; the hint has the keys.
-            let keys = if name.len() > 22 { "" } else { keys };
-            icons::draw(p, *a, pt(b.x + 14.0, mid.y), 16.0, theme.ink);
-            p.text(name, b.x + 30.0, mid.y, 12.5, theme.ink);
-            if *a == Action::ToggleHidden {
-                switch(p, pt(b.x + b.w - 19.0, mid.y), m.hidden_from_share);
-            } else if !keys.is_empty() {
-                let w = teach_core::text::measure(keys, 11.0).x;
-                p.text(keys, b.x + b.w - w - 6.0, mid.y, 11.0, theme.soft);
-            }
+            icons::draw(p, icon, mid, size, ink);
         }
+        Part::Ribbon(colors) => ribbon(p, b, colors, m.color, hover),
+    }
+}
+
+/// One bar of glass poured in several colors that melt into each other. The
+/// current color rises out of it as a chip; the one under the pointer swells.
+fn ribbon(p: &mut Painter, b: Box2, colors: &[Color], current: Color, hover: Option<Point>) {
+    let bar = bx(b.x, b.y + 5.0, b.w, b.h - 10.0);
+    let step = bar.w / colors.len() as f32;
+    let px = 1.0 / p.scale;
+    let pick = |x: f32| colors[((x / step).max(0.0) as usize).min(colors.len() - 1)];
+    p.shade(bar, |q| {
+        // Neighbors blend over a few units instead of meeting at a hard line.
+        let x = q.x - bar.x;
+        let edge = (x / step).round() * step;
+        let t = ((x - edge) / 5.0 + 0.5).clamp(0.0, 1.0);
+        let t = t * t * (3.0 - 2.0 * t);
+        let c = pick(edge - step / 2.0).mix(pick(edge + step / 2.0), t);
+        Some(gloss(c, q, bar, 10.0, px))
+    });
+    let part = |i: usize| bx(bar.x + i as f32 * step, bar.y, step, bar.h);
+    if let Some(i) = hover.map(|q| ((q.x - bar.x) / step) as usize) {
+        if let Some(c) = colors.get(i) {
+            let r = part(i).inset(-2.0);
+            p.shade(r, |q| Some(gloss(*c, q, r, 9.0, px)));
+        }
+    }
+    if let Some(i) = colors.iter().position(|c| *c == current) {
+        let r = part(i);
+        let w = r.w.min(38.0);
+        let x = (r.center().x - w / 2.0).clamp(b.x, b.x + b.w - w);
+        p.chip(bx(x, b.y + 1.0, w, b.h - 2.0), current);
     }
 }
 
@@ -320,9 +313,10 @@ fn switch(p: &mut Painter, c: Point, on: bool) {
 fn brush_sample(p: &mut Painter, kind: BrushKind, b: Box2, color: Color) {
     let spec = kind.spec();
     let r = match kind {
-        BrushKind::Pen | BrushKind::Pencil | BrushKind::Neon => 1.6,
+        BrushKind::Pen => 1.8,
+        BrushKind::Brush => 4.5,
         BrushKind::Highlighter => 7.0,
-        _ => 4.2,
+        BrushKind::Neon => 1.8,
     };
     let points: Vec<InkPoint> = (0..=40)
         .map(|i| {
@@ -342,10 +336,10 @@ fn brush_sample(p: &mut Painter, kind: BrushKind, b: Box2, color: Color) {
             }
         })
         .collect();
-    p.ink(&points, spec.nib, &Paint::brush(color, &spec));
+    p.ink(&points, spec.nib, &Paint::pen(color, &spec));
 }
 
-fn slider(p: &mut Painter, b: Box2, left: &str, right: &str, t: f32, tint: Option<Petal>) {
+fn slider(p: &mut Painter, b: Box2, left: &str, right: &str, t: f32) {
     let theme = p.theme;
     p.text(left, b.x + 2.0, b.y + 11.0, 11.5, theme.soft);
     let w = teach_core::text::measure(right, 11.5).x;
@@ -355,20 +349,9 @@ fn slider(p: &mut Painter, b: Box2, left: &str, right: &str, t: f32, tint: Optio
         b.x + 6.0 + t.clamp(0.0, 1.0) * (b.w - 12.0),
         track.center().y,
     );
-    match tint {
-        Some(petal) => {
-            p.shade(track, |q| {
-                let vivid = ((q.x - track.x) / track.w).clamp(0.0, 1.0);
-                let d = crate::painter::round_rect_distance(track, 3.0, q);
-                Some((Petal { vivid, ..petal }.color(), 0.5 - d * 2.0))
-            });
-        }
-        None => {
-            p.round_rect(track, 3.0, theme.faint, 0.55);
-            let done = bx(track.x, track.y, knob.x - track.x, track.h);
-            p.gel(done, 3.0);
-        }
-    }
+    p.round_rect(track, 3.0, theme.faint, 0.55);
+    let done = bx(track.x, track.y, knob.x - track.x, track.h);
+    p.gel(done, 3.0);
     p.bead(knob, 8.5, KNOB);
 }
 
@@ -388,34 +371,33 @@ mod tests {
         Model {
             tool: Tool::Draw,
             surface: Surface::Screen,
-            panel: None,
+            popup: None,
+            pinned: vec![PanelKind::Colors],
             collapsed: false,
             brush: BrushKind::Pen,
             size: 5.0,
             smoothing: 0.5,
-            shape: ShapeKind::Arrow,
+            clean_shapes: true,
             color,
             petal: Petal::nearest(color, petal),
             recent: vec![Color::WHITE, color],
             can_undo: true,
             hidden_from_share: true,
-            screens: vec!["Screen 1".into(), "Screen 2".into()],
-            screen: None,
+            can_redo: false,
+            screens: 2,
+            screen: 0,
         }
     }
 
     #[test]
     fn parts_never_overlap_or_leave_the_panel() {
         let m = model();
-        for kind in [
-            PanelKind::Pens,
-            PanelKind::Shapes,
-            PanelKind::Colors,
-            PanelKind::More,
-        ] {
+        for kind in [PanelKind::Pens, PanelKind::Colors] {
             let (parts, h) = parts(&m, kind);
+            // Buttons may use the corners the flower leaves empty.
+            let parts: Vec<_> = parts.iter().filter(|p| p.0 != Part::Flower).collect();
             for (i, (_, a)) in parts.iter().enumerate() {
-                assert!(a.y + a.h <= h && a.x + a.w <= WIDTH);
+                assert!(a.y + a.h <= h && a.x + a.w <= width(kind));
                 for (_, b) in &parts[i + 1..] {
                     let apart = a.x + a.w <= b.x + 0.01
                         || b.x + b.w <= a.x + 0.01
@@ -436,7 +418,7 @@ mod tests {
         let (left, grab) = press(&m, PanelKind::Pens, pt(b.x + 1.0, y));
         assert_eq!(left, Some(Event::Size(1.0)));
         let right = drag(&m, &grab.unwrap(), pt(999.0, y));
-        assert!(matches!(right, Some(Event::Size(s)) if (s - 40.0).abs() < 0.01));
+        assert!(matches!(right, Some(Event::Size(s)) if (s - 60.0).abs() < 0.01));
     }
 
     /// Set `UI_SHEET=/some/folder` to look at the interface without Windows.
@@ -449,12 +431,7 @@ mod tests {
                 crate::toolbar::render(&m, None, 1.5, theme),
                 crate::toolbar::glass(None),
             )];
-            for kind in [
-                PanelKind::Pens,
-                PanelKind::Colors,
-                PanelKind::Shapes,
-                PanelKind::More,
-            ] {
+            for kind in [PanelKind::Pens] {
                 out.push((
                     render(&m, kind, None, 1.5, theme),
                     glass(Some(pt(60.0, 40.0))),

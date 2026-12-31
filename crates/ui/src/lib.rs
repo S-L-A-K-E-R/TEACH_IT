@@ -7,6 +7,7 @@
 pub mod flower;
 pub mod glass;
 pub mod icons;
+pub mod loupe;
 pub mod model;
 pub mod painter;
 pub mod panel;

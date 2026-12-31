@@ -123,7 +123,6 @@ impl Painter {
     }
 
     pub fn ink(&mut self, points: &[InkPoint], nib: Nib, paint: &Paint) {
-        let glow = paint.texture == teach_core::brush::Texture::Glow;
         let scaled: Vec<InkPoint> = points
             .iter()
             .map(|q| InkPoint {
@@ -131,12 +130,14 @@ impl Painter {
                 r: q.r * self.scale,
             })
             .collect();
-        let reach = scaled.iter().fold(0.0, |m: f32, q| m.max(q.r)) * 3.5 + 6.0;
+        let reach = scaled.iter().fold(0.0, |m: f32, q| m.max(q.r))
+            * if paint.glow { 3.5 } else { 1.0 }
+            + 6.0;
         let Some(b) = Bounds::around(scaled.iter().map(|q| q.p)) else {
             return;
         };
         self.with_mask(b.inflate(reach), paint, |mask| {
-            mask.polyline(&scaled, nib, glow);
+            mask.polyline(&scaled, nib, paint.glow);
         });
     }
 
@@ -167,7 +168,7 @@ impl Painter {
         for y in area.y0..area.y1 {
             let s = y as usize * w;
             let row = &mut self.image.data[s + area.x0 as usize..s + area.x1 as usize];
-            paint.apply_row(row, mask.row(y, area.x0, area.x1), area.x0, y);
+            paint.apply_row(row, mask.row(y, area.x0, area.x1));
         }
     }
 
@@ -198,6 +199,15 @@ impl Painter {
         self.round_rect(b, radius, c, a);
     }
 
+    /// The current color, as a raised chip with a white rim.
+    pub fn chip(&mut self, b: Box2, color: Color) {
+        let px = 1.0 / self.scale;
+        self.round_rect(b.inset(-0.8), 9.0, Color::BLACK, 0.3);
+        self.round_rect(b, 8.5, Color::WHITE, 1.0);
+        let inner = b.inset(2.2);
+        self.shade(inner, |q| Some(gloss(color, q, inner, 6.5, px)));
+    }
+
     /// A glossy drop of color.
     pub fn bead(&mut self, c: Point, r: f32, color: Color) {
         let s = self.scale;
@@ -224,6 +234,16 @@ impl Painter {
             Some((rim.0, (0.5 - d * s).clamp(0.0, 1.0) * rim.1))
         });
     }
+}
+
+/// Color and coverage of a rounded block of colored glass at `p`.
+pub fn gloss(color: Color, p: Point, b: Box2, radius: f32, px: f32) -> (Color, f32) {
+    let d = round_rect_distance(b, radius, p);
+    let v = (p.y - b.y) / b.h;
+    let top = (1.0 - v / 0.5).max(0.0);
+    let rim = (1.0 - (d + 0.8).abs()).max(0.0) * (0.55 - 0.35 * v);
+    let shine = 0.22 * top + 0.08 * v.max(0.0).powi(3) + rim;
+    (color.mix(Color::WHITE, shine), 0.5 - d / px)
 }
 
 pub(crate) fn round_rect_distance(b: Box2, radius: f32, p: Point) -> f32 {

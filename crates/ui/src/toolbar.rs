@@ -10,8 +10,8 @@ use teach_core::geom::{pt, Point};
 use teach_core::image::Image;
 
 pub const WIDTH: f32 = 42.0;
-const HEAD: f32 = 36.0;
-const BUTTON: f32 = 32.0;
+const HEAD: f32 = 30.0;
+const BUTTON: f32 = 28.0;
 const GAP: f32 = 7.0;
 
 /// Groups are separated by a thin line.
@@ -19,13 +19,14 @@ const GROUPS: &[&[Action]] = &[
     &[
         Action::Pointer,
         Action::Draw,
-        Action::Shapes,
         Action::Text,
         Action::Erase,
         Action::Colors,
     ],
     &[Action::Zoom, Action::Whiteboard, Action::Blackboard],
-    &[Action::Undo, Action::Copy, Action::More],
+    &[Action::Undo, Action::Redo, Action::Clear],
+    &[Action::Copy, Action::Save],
+    &[Action::ToggleHidden, Action::NextScreen, Action::Quit],
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +36,7 @@ pub enum Hit {
     Button(Action),
 }
 
-fn layout(mut each: impl FnMut(Action, Box2), mut line: impl FnMut(f32)) -> f32 {
+fn layout(m: &Model, mut each: impl FnMut(Action, Box2), mut line: impl FnMut(f32)) -> f32 {
     let mut y = HEAD;
     for (i, group) in GROUPS.iter().enumerate() {
         if i > 0 {
@@ -43,6 +44,9 @@ fn layout(mut each: impl FnMut(Action, Box2), mut line: impl FnMut(f32)) -> f32 
             y += GAP;
         }
         for &action in *group {
+            if action == Action::NextScreen && m.screens < 2 {
+                continue;
+            }
             each(action, bx((WIDTH - BUTTON) / 2.0, y, BUTTON, BUTTON));
             y += BUTTON;
         }
@@ -54,7 +58,7 @@ pub fn height(m: &Model) -> f32 {
     if m.collapsed {
         WIDTH
     } else {
-        layout(|_, _| {}, |_| {})
+        layout(m, |_, _| {}, |_| {})
     }
 }
 
@@ -65,6 +69,7 @@ pub fn hit(m: &Model, p: Point) -> Option<Hit> {
     let mut found = (m.collapsed || p.y < HEAD).then_some(Hit::Head);
     if found.is_none() {
         layout(
+            m,
             |a, b| {
                 if b.contains(p) {
                     found = Some(Hit::Button(a));
@@ -77,9 +82,10 @@ pub fn hit(m: &Model, p: Point) -> Option<Hit> {
 }
 
 /// Vertical center of a button, where its panel should line up.
-pub fn anchor(action: Action) -> f32 {
+pub fn anchor(m: &Model, action: Action) -> f32 {
     let mut y = 0.0;
     layout(
+        m,
         |a, b| {
             if a == action {
                 y = b.center().y;
@@ -94,14 +100,12 @@ fn is_on(m: &Model, a: Action) -> bool {
     match a {
         Action::Pointer => m.tool == Tool::Pointer,
         Action::Draw => m.tool == Tool::Draw,
-        Action::Shapes => m.tool == Tool::Shape,
         Action::Text => m.tool == Tool::Text,
         Action::Erase => m.tool == Tool::Erase,
         Action::Zoom => m.surface == Surface::Zoom,
         Action::Whiteboard => m.surface == Surface::Whiteboard,
         Action::Blackboard => m.surface == Surface::Blackboard,
-        Action::Colors => m.panel == Some(PanelKind::Colors),
-        Action::More => m.panel == Some(PanelKind::More),
+        Action::Colors => m.shows(PanelKind::Colors),
         _ => false,
     }
 }
@@ -118,7 +122,10 @@ pub fn glass(light: Option<Point>) -> Glass {
 pub fn render(m: &Model, hover: Option<Hit>, scale: f32, theme: Theme) -> Image {
     let h = height(m);
     let mut p = Painter::new(WIDTH, h, scale, theme);
-    let c = pt(WIDTH / 2.0, WIDTH / 2.0);
+    let c = pt(
+        WIDTH / 2.0,
+        if m.collapsed { WIDTH } else { HEAD + 4.0 } / 2.0,
+    );
 
     if m.collapsed {
         // Folded: one dot that still tells the tool and the color.
@@ -126,7 +133,6 @@ pub fn render(m: &Model, hover: Option<Hit>, scale: f32, theme: Theme) -> Image 
         let tool = match m.tool {
             Tool::Pointer => Action::Pointer,
             Tool::Draw => Action::Draw,
-            Tool::Shape => Action::Shapes,
             Tool::Text => Action::Text,
             Tool::Erase => Action::Erase,
         };
@@ -147,7 +153,7 @@ pub fn render(m: &Model, hover: Option<Hit>, scale: f32, theme: Theme) -> Image 
 
     let mut buttons = Vec::new();
     let mut lines = Vec::new();
-    layout(|a, b| buttons.push((a, b)), |y| lines.push(y));
+    layout(m, |a, b| buttons.push((a, b)), |y| lines.push(y));
     for y in lines {
         p.line(&[pt(12.0, y), pt(WIDTH - 12.0, y)], 1.0, theme.faint);
     }
@@ -161,14 +167,27 @@ pub fn render(m: &Model, hover: Option<Hit>, scale: f32, theme: Theme) -> Image 
         let ink = match a {
             _ if on => Color::WHITE,
             Action::Undo if !m.can_undo => theme.faint,
+            Action::Redo if !m.can_redo => theme.faint,
             _ => theme.ink,
         };
         match a {
             Action::Colors => {
-                p.bead(b.center(), 9.5, m.color);
+                let c = b.center();
+                p.chip(bx(c.x - 10.0, c.y - 10.0, 20.0, 20.0), m.color);
             }
-            Action::Shapes if on => icons::shape(&mut p, m.shape, b.center(), 14.0, ink),
-            _ => icons::draw(&mut p, a, b.center(), 19.0, ink),
+            Action::NextScreen => {
+                icons::draw(&mut p, a, b.center(), 19.0, ink);
+                let digit = (m.screen + 1).to_string();
+                p.text(&digit, b.center().x - 3.0, b.center().y - 1.5, 10.0, ink);
+            }
+            Action::ToggleHidden => {
+                let c = b.center();
+                icons::draw(&mut p, a, c, 19.0, ink);
+                if m.hidden_from_share {
+                    p.line(&[c + pt(-7.0, -7.0), c + pt(7.0, 7.0)], 1.6, ink);
+                }
+            }
+            _ => icons::draw(&mut p, a, b.center(), 18.0, ink),
         }
     }
     p.image

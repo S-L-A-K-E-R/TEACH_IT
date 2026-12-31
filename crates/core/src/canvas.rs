@@ -1,7 +1,7 @@
 //! Composes background, finished ink and the stroke being drawn into pixels,
 //! touching only what changed.
 
-use crate::brush::{BrushKind, Nib, Texture};
+use crate::brush::{BrushKind, Nib};
 use crate::color::Color;
 use crate::document::{Change, Document, Item};
 use crate::geom::{pt, IRect, Point, View};
@@ -141,16 +141,7 @@ impl Canvas {
 
     // ---- the stroke being drawn ------------------------------------------
 
-    fn anchored(&self, paint: Paint) -> Paint {
-        Paint {
-            origin: self.view.to_canvas(pt(0.0, 0.0)),
-            unit: 1.0 / self.view.scale,
-            ..paint
-        }
-    }
-
     fn wet_mut(&mut self, paint: Paint) -> &mut Wet {
-        let paint = self.anchored(paint);
         let size = self.size;
         let wet = self.wet.get_or_insert_with(|| Wet {
             mask: Mask::new(size),
@@ -166,12 +157,11 @@ impl Canvas {
     pub fn grow_wet(&mut self, brush: Option<BrushKind>, color: Color, points: &[InkPoint]) {
         let view = self.view;
         let (nib, paint) = style_of(brush, color);
-        let glow = paint.texture == Texture::Glow;
         let wet = self.wet_mut(paint);
         let mut touched = IRect::EMPTY;
         while wet.stamped < points.len() {
             let piece = curve_piece(points, wet.stamped, &view);
-            touched = touched.union(&wet.mask.polyline(&piece, nib, glow));
+            touched = touched.union(&wet.mask.polyline(&piece, nib, paint.glow));
             wet.stamped += 1;
         }
         wet.touched = wet.touched.union(&touched);
@@ -257,12 +247,8 @@ impl Canvas {
                 if let Some(wet) = wet {
                     let t = wet.touched;
                     if y >= t.y0 && y < t.y1 {
-                        wet.paint.apply_row(
-                            &mut line,
-                            wet.mask.row(y, band.x0, band.x1),
-                            band.x0,
-                            y,
-                        );
+                        wet.paint
+                            .apply_row(&mut line, wet.mask.row(y, band.x0, band.x1));
                     }
                 }
                 let row = &mut row[x0..x1];
@@ -323,26 +309,19 @@ fn in_bands(rows: &mut [u32], w: usize, area: IRect, work: impl Fn(&mut [u32], I
     });
 }
 
+/// Tip and paint of a pen, or of the eraser.
 fn style_of(brush: Option<BrushKind>, color: Color) -> (Nib, Paint) {
-    match brush {
-        Some(b) => {
-            let spec = b.spec();
-            (spec.nib, Paint::brush(color, &spec))
-        }
-        None => (
-            Nib::Round,
-            Paint {
-                erase: true,
-                ..Paint::solid(color)
-            },
-        ),
-    }
+    let Some(brush) = brush else {
+        return (Nib::Round, Paint::eraser());
+    };
+    let spec = brush.spec();
+    (spec.nib, Paint::pen(color, &spec))
 }
 
 fn paint_of(item: &Item) -> Paint {
     match item {
         Item::Stroke { brush, color, .. } => style_of(Some(*brush), *color).1,
-        Item::Erase { .. } => style_of(None, Color::BLACK).1,
+        Item::Erase { .. } => Paint::eraser(),
         Item::Text { color, .. } => Paint::solid(*color),
     }
 }
@@ -356,15 +335,11 @@ fn paint_item(rows: &mut [u32], w: usize, clip: IRect, item: &Item, view: &View)
     }
     let mut mask = Mask::new(area);
     stamp_item(&mut mask, item, view);
-    let paint = Paint {
-        origin: view.to_canvas(pt(0.0, 0.0)),
-        unit: 1.0 / view.scale,
-        ..paint_of(item)
-    };
+    let paint = paint_of(item);
     for y in area.y0..area.y1 {
         let s = (y - clip.y0) as usize * w;
         let row = &mut rows[s + area.x0 as usize..s + area.x1 as usize];
-        paint.apply_row(row, mask.row(y, area.x0, area.x1), area.x0, y);
+        paint.apply_row(row, mask.row(y, area.x0, area.x1));
     }
 }
 
@@ -382,13 +357,12 @@ fn stamp_item(mask: &mut Mask, item: &Item, view: &View) {
             ..
         } => {
             let spec = brush.spec();
-            let glow = spec.texture == Texture::Glow;
             for line in lines {
                 if *curved {
-                    curve(mask, line, spec.nib, glow);
+                    curve(mask, line, spec.nib, spec.glow);
                 } else {
                     let px: Vec<InkPoint> = line.iter().map(|q| place(*q, view)).collect();
-                    mask.polyline(&px, spec.nib, glow);
+                    mask.polyline(&px, spec.nib, spec.glow);
                 }
             }
         }
@@ -499,7 +473,7 @@ mod tests {
     #[test]
     fn eraser_reveals_the_screen_below() {
         let mut doc = Document::default();
-        doc.add(line(50.0, BrushKind::Marker));
+        doc.add(line(50.0, BrushKind::Pen));
         doc.add(Item::Erase {
             points: vec![InkPoint {
                 p: pt(60.0, 50.0),

@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn a_click_is_a_dot() {
-        let spec = BrushKind::Ink.spec();
+        let spec = BrushKind::Brush.spec();
         let b = StrokeBuilder::new(spec, 8.0, 1.0, 0.5, pt(5.0, 5.0), None, 0.0);
         assert_eq!(b.finish().len(), 1);
     }

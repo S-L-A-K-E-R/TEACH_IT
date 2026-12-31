@@ -4,7 +4,6 @@ use crate::model::Action;
 use crate::painter::{bx, Painter};
 use teach_core::color::Color;
 use teach_core::geom::{pt, Point};
-use teach_core::shapes::ShapeKind;
 
 const W: f32 = 1.8;
 
@@ -37,17 +36,6 @@ pub fn draw(p: &mut Painter, action: Action, c: Point, size: f32, color: Color) 
                 (4.5, 19.5),
             ]);
             path(&[(13.4, 7.0), (17.0, 10.6)]);
-        }
-        Action::Shapes => {
-            path(&[
-                (3.5, 10.5),
-                (3.5, 3.5),
-                (10.5, 3.5),
-                (10.5, 10.5),
-                (3.5, 10.5),
-            ]);
-            path(&[(5.0, 20.5), (9.0, 13.5), (13.0, 20.5), (5.0, 20.5)]);
-            p.ring(at(16.8, 10.5), 4.6 * k, W * k, color);
         }
         Action::Text => {
             path(&[(5.0, 7.5), (5.0, 4.5), (19.0, 4.5), (19.0, 7.5)]);
@@ -151,10 +139,10 @@ pub fn draw(p: &mut Painter, action: Action, c: Point, size: f32, color: Color) 
             ]);
             p.disc(at(12.0, 12.0), 2.6 * k, color);
         }
-        Action::More => {
-            for x in [6.0, 12.0, 18.0] {
-                p.disc(at(x, 12.0), 1.7 * k, color);
-            }
+        Action::NextScreen => {
+            path(&[(9.0, 20.5), (15.0, 20.5)]);
+            let b = at(3.0, 4.0);
+            p.round_border(bx(b.x, b.y, 18.0 * k, 13.0 * k), 2.5 * k, W * k, color);
         }
         Action::Quit => {
             path(&[(6.0, 6.0), (18.0, 18.0)]);
@@ -162,24 +150,5 @@ pub fn draw(p: &mut Painter, action: Action, c: Point, size: f32, color: Color) 
         }
         // Shown as the current color instead of an icon.
         Action::Colors => p.disc(c, 7.0 * k, color),
-    }
-}
-
-/// Draws a small picture of a shape inside a box.
-pub fn shape(p: &mut Painter, kind: ShapeKind, c: Point, size: f32, color: Color) {
-    let h = size / 2.0;
-    let flat = if kind == ShapeKind::Rectangle {
-        0.72
-    } else {
-        1.0
-    };
-    let (a, b) = match kind {
-        ShapeKind::Line | ShapeKind::Arrow | ShapeKind::DoubleArrow => {
-            (c + pt(-h, h), c + pt(h, -h))
-        }
-        _ => (c + pt(-h, -h * flat), c + pt(h, h * flat)),
-    };
-    for line in kind.outline(a, b, 0.0) {
-        p.line(&line, 1.7, color);
     }
 }

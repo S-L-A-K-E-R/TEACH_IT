@@ -14,7 +14,8 @@ const DARK: f32 = 0.27;
 /// Above 1, bright colors get more room than dark ones.
 const BLOOM: f32 = 1.45;
 
-/// A place in the flower. `depth` and `vivid` go from 0 to 1.
+/// A place in the flower. `depth` and `vivid` go from 0 to 1. The flower
+/// itself only shows fully vivid colors; the others are its softer versions.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Petal {
     pub hue: f32,
@@ -52,13 +53,18 @@ impl Petal {
         }
     }
 
+    /// The same color fading to grey.
+    pub fn softer(self) -> [Color; 6] {
+        [1.0, 0.75, 0.55, 0.36, 0.18, 0.0].map(|vivid| Petal { vivid, ..self }.color())
+    }
+
     /// Colors that go well with this one.
     pub fn companions(self) -> [Color; 5] {
         [0.5, 1.0 / 3.0, -1.0 / 3.0, 1.0 / 12.0, -1.0 / 12.0].map(|turn| {
             Petal {
                 hue: (self.hue + turn * TAU).rem_euclid(TAU),
                 depth: self.depth.clamp(0.25, 0.7),
-                vivid: self.vivid.max(0.5),
+                vivid: 1.0,
             }
             .color()
         })
@@ -72,12 +78,12 @@ fn edge(angle: f32) -> f32 {
 
 /// Place under `p`, relative to the center, for a flower of radius `r`.
 /// Outside the flower it sticks to the closest edge.
-pub fn at(p: Point, r: f32, vivid: f32) -> Petal {
+pub fn at(p: Point, r: f32) -> Petal {
     let angle = p.y.atan2(p.x);
     Petal {
         hue: angle.rem_euclid(TAU),
         depth: (p.x.hypot(p.y) / (r * edge(angle))).min(1.0),
-        vivid,
+        vivid: 1.0,
     }
 }
 
@@ -87,14 +93,14 @@ pub fn position(petal: Petal, r: f32) -> Point {
 }
 
 /// Color and coverage of the flower at `p` relative to the center.
-pub fn shade(p: Point, r: f32, vivid: f32, px: f32) -> Option<(Color, f32)> {
+pub fn shade(p: Point, r: f32, px: f32) -> Option<(Color, f32)> {
     let angle = p.y.atan2(p.x);
     let reach = r * edge(angle);
     let d = p.x.hypot(p.y) - reach;
     if d > px {
         return None;
     }
-    let mut c = at(p, r, vivid).color();
+    let mut c = at(p, r).color();
     // Thin veins between petals, fading towards the heart.
     let vein = (0.5 - 0.5 * (angle * PETALS).cos()).powi(24);
     let far = (p.x.hypot(p.y) / r).powi(3);
@@ -134,7 +140,7 @@ mod tests {
             depth: 0.6,
             vivid: 0.8,
         };
-        let q = at(position(p, 100.0), 100.0, 0.8);
+        let q = at(position(p, 100.0), 100.0);
         assert!((p.hue - q.hue).abs() < 1e-3 && (p.depth - q.depth).abs() < 1e-3);
     }
 }

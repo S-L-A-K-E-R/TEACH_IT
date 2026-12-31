@@ -1,4 +1,23 @@
 [package]
-name="teach-it"
-version.workspace=true
-edition.workspace=true
+name = "teach-it"
+description = "Draw, zoom and use a whiteboard on your screen while teaching online."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "teach_it"
+
+[[bin]]
+name = "teach-it"
+path = "src/main.rs"
+
+[dependencies]
+teach-core.workspace = true
+teach-ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target."cfg(windows)".dependencies]
+windows-sys = "0.101.0"
