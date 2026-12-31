@@ -425,6 +425,8 @@ struct App {
     desk: Desktop,
     started: Instant,
     last_frame: Instant,
+    /// When the last mouse or pen sample was used, on the session's clock.
+    last_sample: f64,
     hold: Hold,
     hover: Option<(Role, Point)>,
     tip_for: Option<Action>,
@@ -495,6 +497,7 @@ impl App {
             desk,
             started: now,
             last_frame: now,
+            last_sample: 0.0,
             hold: Hold::None,
             hover: None,
             tip_for: None,
@@ -926,8 +929,14 @@ impl App {
                 shift,
                 alt,
                 down,
+                more,
                 ..
             } => {
+                // Samples that arrive together were measured one by one:
+                // give each its share of the time gone by.
+                let since = (now - self.last_sample).clamp(0.0, 0.1);
+                let time = now - since * more as f64 / (more + 1) as f64;
+                self.last_sample = time;
                 let (phase, button) = match phase {
                     Phase::Down(b) => (Stroke::Down, b),
                     Phase::Up(b) => (Stroke::Up, b),
@@ -947,7 +956,7 @@ impl App {
                     eraser,
                     shift,
                     alt,
-                    time: now,
+                    time,
                 };
                 self.session.pointer(&mut self.desk, pointer);
                 if phase != Stroke::Move {
@@ -1163,6 +1172,7 @@ impl App {
             self.desk.monitor = self.session.model.screen;
             let now = self.now();
             self.session.tick(now);
+            self.last_sample = self.last_sample.max(now);
             self.update_cursor();
 
             let since = self.last_frame.elapsed();
@@ -1177,7 +1187,7 @@ impl App {
             if self.redraw || self.desk.message.is_some() {
                 self.calm = 0;
                 self.paint_interface();
-            } else if glass_due {
+            } else if glass_due && !self.session.is_animating() {
                 self.refresh_glass();
             }
             if self.session.is_animating() {

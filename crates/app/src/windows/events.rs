@@ -9,9 +9,11 @@ use std::collections::VecDeque;
 use std::mem::zeroed;
 use std::ptr::null_mut;
 use teach_core::geom::{pt, Point};
+use teach_ui::glass::MARGIN;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Input::Pointer::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -78,6 +80,8 @@ pub enum Event {
         shift: bool,
         alt: bool,
         down: bool,
+        /// How many samples measured after this one follow at once.
+        more: u32,
     },
     Leave(Role),
     Wheel {
@@ -106,6 +110,8 @@ thread_local! {
     static HIGH_SURROGATE: Cell<u16> = const { Cell::new(0) };
     /// The pen or finger that is drawing; others are ignored meanwhile.
     static DRAWING: Cell<Option<u32>> = const { Cell::new(None) };
+    /// The last mouse position used: x, y and the system's time.
+    static LAST_MOVE: Cell<(i32, i32, u32)> = const { Cell::new((0, 0, 0)) };
 }
 
 pub fn next() -> Option<Event> {
@@ -137,17 +143,72 @@ fn mouse(hwnd: HWND, role: Role, phase: Phase, l: LPARAM, down: bool) {
     let (x, y) = (low(l), high(l));
     let mut p = POINT { x, y };
     unsafe { ClientToScreen(hwnd, &mut p) };
-    push(Event::Pointer {
-        role,
-        phase,
-        at: pt(x as f32 + 0.5, y as f32 + 0.5),
-        screen: (p.x, p.y),
-        pressure: None,
-        eraser: false,
-        shift: is_down(VK_SHIFT),
-        alt: is_down(VK_MENU),
-        down,
-    });
+    let sample = |(sx, sy): (i32, i32), more: usize| {
+        let (dx, dy) = (sx - p.x, sy - p.y);
+        push(Event::Pointer {
+            role,
+            phase,
+            at: pt((x + dx) as f32 + 0.5, (y + dy) as f32 + 0.5),
+            screen: (sx, sy),
+            pressure: None,
+            eraser: false,
+            shift: is_down(VK_SHIFT),
+            alt: is_down(VK_MENU),
+            down,
+            more: more as u32,
+        });
+    };
+    if role == Role::Canvas {
+        let time = unsafe { GetMessageTime() } as u32;
+        if down && matches!(phase, Phase::Move) {
+            let missed = missed_moves(p, time);
+            for (i, at) in missed.iter().enumerate() {
+                sample(*at, missed.len() - i);
+            }
+        }
+        LAST_MOVE.set((p.x, p.y, time));
+    }
+    sample((p.x, p.y), 0);
+}
+
+/// Windows merges mouse moves when it is busy, which would turn curves into
+/// corners. It remembers them though: these are the ones since the last move.
+fn missed_moves(now: POINT, time: u32) -> Vec<(i32, i32)> {
+    const MOST: usize = 64;
+    let last = LAST_MOVE.get();
+    unsafe {
+        let current = MOUSEMOVEPOINT {
+            x: now.x & 0xFFFF,
+            y: now.y & 0xFFFF,
+            time,
+            dwExtraInfo: 0,
+        };
+        let mut seen: [MOUSEMOVEPOINT; MOST] = zeroed();
+        let n = GetMouseMovePointsEx(
+            std::mem::size_of::<MOUSEMOVEPOINT>() as u32,
+            &current,
+            seen.as_mut_ptr(),
+            MOST as i32,
+            GMMP_USE_DISPLAY_POINTS,
+        );
+        // Newest first. Screens left of the main one give negative numbers
+        // that arrive cut to 16 bits.
+        let place = |p: &MOUSEMOVEPOINT| (p.x as i16 as i32, p.y as i16 as i32);
+        let seen = &seen[..n.clamp(0, MOST as i32) as usize];
+        if seen.first().map(place) != Some((now.x, now.y)) {
+            return Vec::new();
+        }
+        let mut missed: Vec<(i32, i32)> = seen[1..]
+            .iter()
+            .take_while(|p| {
+                let (x, y) = place(p);
+                (x, y, p.time) != last && p.time.wrapping_sub(last.2) < 1000
+            })
+            .map(place)
+            .collect();
+        missed.reverse();
+        missed
+    }
 }
 
 /// Pen and touch. Returns false to let the system turn it into mouse input.
@@ -210,6 +271,7 @@ fn pen(hwnd: HWND, role: Role, msg: u32, w: WPARAM) -> bool {
                 shift: is_down(VK_SHIFT),
                 alt: is_down(VK_MENU),
                 down: drawing,
+                more: (last - i) as u32,
             });
         }
         if matches!(msg, WM_POINTERUP | WM_POINTERCAPTURECHANGED) {
@@ -234,6 +296,23 @@ pub(super) unsafe extern "system" fn window_proc(
         _ => MouseButton::Middle,
     };
     match msg {
+        // The shadow around the glass is not part of it: whoever starts to
+        // draw there means to draw.
+        WM_NCHITTEST if !matches!(role, Role::Canvas | Role::Picker) => {
+            let mut r = zeroed();
+            GetWindowRect(hwnd, &mut r);
+            let edge = (MARGIN * GetDpiForWindow(hwnd) as f32 / 96.0) as i32;
+            let (x, y) = (low(l), high(l));
+            let inside = x >= r.left + edge
+                && x < r.right - edge
+                && y >= r.top + edge
+                && y < r.bottom - edge;
+            if inside {
+                HTCLIENT as LRESULT
+            } else {
+                HTTRANSPARENT as LRESULT
+            }
+        }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK
         | WM_MBUTTONDBLCLK => {
             SetCapture(hwnd);
