@@ -24,6 +24,8 @@ pub struct Settings {
     pub text_size: f32,
     pub smoothing: f32,
     pub clean_shapes: bool,
+    /// Copied pictures join the class summary.
+    pub keep_copies: bool,
     pub color: Color,
     pub recent: Vec<Color>,
     pub hidden_from_share: bool,
@@ -46,6 +48,7 @@ impl Default for Settings {
             ('3', Action::ToggleBoard),
             ('4', Action::PickColor),
             ('5', Action::Copy),
+            ('6', Action::Save),
         ]
         .map(|(key, action)| Shortcut { key, action })
         .to_vec();
@@ -56,6 +59,7 @@ impl Default for Settings {
             text_size: 32.0,
             smoothing: 0.45,
             clean_shapes: true,
+            keep_copies: true,
             color: rgb(229, 57, 53),
             recent: Vec::new(),
             hidden_from_share: true,

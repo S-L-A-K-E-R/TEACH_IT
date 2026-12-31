@@ -10,18 +10,19 @@ use std::time::Duration;
 use teach_core::brush::BrushKind;
 use teach_core::color::{rgb, Color};
 use teach_core::geom::{pt, IRect, Point};
+use teach_it::class::Class;
 use teach_it::settings::Settings;
 use teach_it::windows::events::{Role, CLASS};
 use teach_it::windows::screen::monitors;
 use teach_ui::flower::Petal;
 use teach_ui::glass::MARGIN;
-use teach_ui::{toolbar, Action, Model, Surface, Tool};
+use teach_ui::{panel, toolbar, Action, Model, PanelKind, Shot, Summary, Surface, Tool};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::CreateSolidBrush;
 use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-use windows_sys::Win32::System::Ole::CF_DIB;
+use windows_sys::Win32::System::Ole::{CF_DIB, CF_HDROP};
 use windows_sys::Win32::System::ProcessStatus::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Controls::*;
@@ -239,14 +240,13 @@ pub fn window(role: Role) -> Option<IRect> {
     }
 }
 
-/// Middle of a toolbar button on the screen.
-pub fn button(action: Action) -> Point {
+fn model() -> Model {
     let petal = Petal {
         hue: 0.0,
         depth: 0.5,
         vivid: 1.0,
     };
-    let model = Model {
+    Model {
         tool: Tool::Pointer,
         surface: Surface::Screen,
         popup: None,
@@ -265,11 +265,50 @@ pub fn button(action: Action) -> Point {
         hidden_from_share: true,
         screens: monitors().len(),
         screen: 0,
-    };
+        summary: Default::default(),
+    }
+}
+
+/// Middle of a toolbar button on the screen.
+pub fn button(action: Action) -> Point {
+    let model = model();
     let scale = monitors()[0].scale;
     let r = window(Role::Toolbar).expect("toolbar");
     let y = toolbar::anchor(&model, action);
     pt(r.x0 as f32, r.y0 as f32) + pt(MARGIN + toolbar::WIDTH / 2.0, MARGIN + y) * scale
+}
+
+/// The class in progress, as the app would find it after a crash.
+pub fn class() -> Class {
+    Class::parse(std::fs::read(data_file("class.json")).ok())
+}
+
+/// Where to click in the open summary panel to get something done.
+pub fn summary_button(event: panel::Event) -> Point {
+    let mut model = model();
+    let shots = class().shots().to_vec();
+    model.summary.page = shots.len().saturating_sub(1) / Summary::PER_PAGE;
+    model.summary.shots = shots
+        .iter()
+        .map(|s| Shot {
+            small: None,
+            kept: s.kept,
+        })
+        .collect();
+    let size = panel::size(&model, PanelKind::Summary);
+    let inside = |p: &Point| panel::press(&model, PanelKind::Summary, *p).0 == Some(event);
+    let found: Vec<Point> = (0..size.y as i32)
+        .step_by(3)
+        .flat_map(|y| {
+            (0..size.x as i32)
+                .step_by(3)
+                .map(move |x| pt(x as f32, y as f32))
+        })
+        .filter(inside)
+        .collect();
+    let middle = found[found.len() / 2];
+    let r = window(Role::Summary).expect("summary panel");
+    pt(r.x0 as f32, r.y0 as f32) + (middle + pt(MARGIN, MARGIN)) * monitors()[0].scale
 }
 
 fn clipboard(format: u32) -> Option<Vec<u8>> {
@@ -297,6 +336,10 @@ pub fn clipboard_has_bitmap() -> bool {
     clipboard(CF_DIB as u32).is_some_and(|d| d.len() > 1000)
 }
 
+pub fn clipboard_has_files() -> bool {
+    clipboard(CF_HDROP as u32).is_some_and(|d| d.len() > 30)
+}
+
 pub fn data_file(name: &str) -> PathBuf {
     let folder = std::env::var("APPDATA").expect("APPDATA");
     Path::new(&folder).join("TeachIt").join(name)
@@ -309,6 +352,7 @@ impl App {
         std::fs::create_dir_all(data_file("")).unwrap();
         std::fs::write(data_file("settings.json"), settings.to_json()).unwrap();
         let _ = std::fs::remove_file(data_file("board.json"));
+        let _ = std::fs::remove_file(data_file("class.json"));
         let app = Command::new(exe).spawn().expect("the app starts");
         wait(2000);
         App(app)

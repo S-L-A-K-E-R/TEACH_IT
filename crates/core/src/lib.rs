@@ -9,6 +9,7 @@ pub mod brush;
 pub mod canvas;
 pub mod color;
 pub mod document;
+pub mod export;
 pub mod geom;
 pub mod image;
 pub mod parallel;

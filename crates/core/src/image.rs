@@ -26,12 +26,71 @@ impl Image {
 
     /// Encodes as an opaque PNG, quickly enough to do on every copy.
     pub fn to_png(&self) -> Vec<u8> {
-        let rgb: Vec<u8> = self
-            .data
-            .iter()
-            .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8])
-            .collect();
-        encode(self.w, self.h, png::ColorType::Rgb, &rgb)
+        encode(self.w, self.h, png::ColorType::Rgb, &self.to_rgb())
+    }
+
+    /// Red, green and blue bytes, row by row.
+    pub fn to_rgb(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.data.len() * 3);
+        for p in &self.data {
+            out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+        }
+        out
+    }
+
+    /// Reads any PNG as an opaque picture. `None` if it is damaged.
+    pub fn from_png(data: &[u8]) -> Option<Image> {
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
+        let mut reader = decoder.read_info().ok()?;
+        let mut bytes = vec![0; reader.output_buffer_size()?];
+        let info = reader.next_frame(&mut bytes).ok()?;
+        let n = info.color_type.samples();
+        let gray = n < 3;
+        let pixels = bytes[..info.buffer_size()].chunks_exact(n).map(|c| {
+            let [r, g, b] = if gray { [c[0]; 3] } else { [c[0], c[1], c[2]] };
+            0xFF00_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32
+        });
+        Some(Image {
+            w: info.width as i32,
+            h: info.height as i32,
+            data: pixels.collect(),
+        })
+    }
+
+    /// A small version that fits in `w`x`h`, each pixel an average.
+    pub fn thumbnail(&self, w: i32, h: i32) -> Image {
+        let k = (self.w as f32 / w as f32)
+            .max(self.h as f32 / h as f32)
+            .max(1.0);
+        let mut out = Image::new(
+            ((self.w as f32 / k) as i32).max(1),
+            ((self.h as f32 / k) as i32).max(1),
+        );
+        let span = |i: i32, max: i32| {
+            let from = ((i as f32 * k) as i32).min(max - 1);
+            from..(((i + 1) as f32 * k) as i32).clamp(from + 1, max)
+        };
+        if self.data.is_empty() {
+            return out;
+        }
+        for y in 0..out.h {
+            for x in 0..out.w {
+                let (mut sum, mut n) = ([0u32; 3], 0);
+                for sy in span(y, self.h) {
+                    for sx in span(x, self.w) {
+                        let p = self.data[(sy * self.w + sx) as usize];
+                        sum[0] += p >> 16 & 255;
+                        sum[1] += p >> 8 & 255;
+                        sum[2] += p & 255;
+                        n += 1;
+                    }
+                }
+                let [r, g, b] = sum.map(|s| s / n);
+                out.data[(y * out.w + x) as usize] = 0xFF00_0000 | r << 16 | g << 8 | b;
+            }
+        }
+        out
     }
 
     /// Encodes with transparency.

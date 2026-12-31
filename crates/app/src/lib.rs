@@ -5,6 +5,7 @@
 //! Each operating system provides a host; `windows/` is the first one.
 
 pub mod brand;
+pub mod class;
 pub mod host;
 pub mod session;
 pub mod settings;

@@ -1,5 +1,9 @@
 use super::*;
+use crate::class::Clock;
+use crate::host::Job;
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use teach_core::color::rgb;
 
 struct Fake {
@@ -12,10 +16,23 @@ struct Fake {
     pasted: bool,
     picking: bool,
     quit: bool,
+    folder: PathBuf,
+    clock: Clock,
+    given: Vec<PathBuf>,
+    job: Option<Job>,
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
 }
 
 impl Fake {
     fn new() -> Fake {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Relaxed);
+        let name = format!("teach-it-session-{}-{n}", std::process::id());
         Fake {
             screen: "A",
             canvas: None,
@@ -25,6 +42,17 @@ impl Fake {
             pasted: false,
             picking: false,
             quit: false,
+            folder: std::env::temp_dir().join(name),
+            clock: Clock {
+                year: 2027,
+                month: 1,
+                day: 4,
+                hour: 9,
+                minute: 5,
+                seconds: 1000,
+            },
+            given: Vec::new(),
+            job: None,
         }
     }
 }
@@ -55,12 +83,23 @@ impl Host for Fake {
     fn color_at(&mut self, _: i32, _: i32) -> Option<Color> {
         Some(rgb(1, 2, 3))
     }
-    fn copy_picture(&mut self, image: &Image) -> bool {
+    fn copy_picture(&mut self, image: &Image, _: &[u8]) -> bool {
         self.clipboard = Some(image.clone());
         true
     }
-    fn save_picture(&mut self, _: &Image) -> Option<String> {
-        Some("Pictures".into())
+    fn copy_files(&mut self, files: &[PathBuf]) -> bool {
+        self.given = files.to_vec();
+        true
+    }
+    fn open_folder(&mut self, _: &Path) {}
+    fn pictures_folder(&mut self) -> Option<PathBuf> {
+        Some(self.folder.clone())
+    }
+    fn clock(&mut self) -> Clock {
+        self.clock
+    }
+    fn run(&mut self, job: Job) {
+        self.job = Some(job);
     }
     fn paste_into_previous_app(&mut self) {
         self.pasted = true;
@@ -369,4 +408,108 @@ fn switching_the_board_keeps_writing_and_keeps_it_readable() {
     assert!(ink > 0.8 && paper < 0.4);
     assert!(s.model.color.to_oklch().l > 0.8, "the pen follows");
     assert_eq!(items(&s), 1);
+}
+
+/// Opens the board with one more line on it, so that each picture differs.
+fn write_on_board(s: &mut Session, h: &mut Fake) {
+    if s.model.surface != Surface::Board {
+        s.act(h, Action::ToggleBoard);
+    }
+    let y = 20.0 + 15.0 * items(s) as f32;
+    drag(s, h, Button::Main, &[pt(20.0, y), pt(200.0, y)]);
+}
+
+fn summary(s: &mut Session, h: &mut Fake, event: PanelEvent) {
+    s.panel_event(h, PanelKind::Summary, event);
+    if let Some(job) = h.job.take() {
+        s.exported(h, job());
+    }
+}
+
+fn names(files: &[PathBuf]) -> Vec<String> {
+    let name = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().into_owned();
+    files.iter().map(name).collect()
+}
+
+#[test]
+fn a_class_becomes_one_pdf_ready_to_paste() {
+    let (mut s, mut h) = start();
+    write_on_board(&mut s, &mut h);
+    s.key_down(&mut h, Key::Letter('S'), true, false);
+    // Copied pictures join by themselves, but the same one only once.
+    s.key_down(&mut h, Key::Letter('C'), true, false);
+    assert_eq!(s.model.summary.shots.len(), 1);
+    for _ in 0..2 {
+        write_on_board(&mut s, &mut h);
+        s.key_down(&mut h, Key::Letter('C'), true, false);
+    }
+    assert_eq!(s.model.summary.shots.len(), 3);
+    s.act(&mut h, Action::Summary);
+    assert!(s.model.summary.shots.iter().all(|p| p.small.is_some()));
+
+    summary(&mut s, &mut h, PanelEvent::Shot(1));
+    summary(&mut s, &mut h, PanelEvent::Export(Format::Pdf));
+    assert_eq!(names(&h.given), ["Class summary 2027-01-04 09h05.pdf"]);
+    let pdf = std::fs::read(&h.given[0]).unwrap();
+    assert!(String::from_utf8_lossy(&pdf).contains("/Count 2 "));
+    assert!(h.toasts.last().unwrap().starts_with("PDF ready"));
+    s.key_down(&mut h, Key::Letter('V'), true, false);
+    assert!(h.pasted);
+
+    summary(&mut s, &mut h, PanelEvent::Export(Format::WebP));
+    assert_eq!(names(&h.given), ["01 09h05.webp", "03 09h05.webp"]);
+    summary(&mut s, &mut h, PanelEvent::Export(Format::Png));
+    assert_eq!(names(&h.given), ["01 09h05.png", "03 09h05.png"]);
+    assert!(h.given.iter().all(|p| p.is_file()));
+}
+
+#[test]
+fn a_class_survives_a_crash_and_ends_after_a_long_pause() {
+    let (mut s, mut h) = start();
+    write_on_board(&mut s, &mut h);
+    s.act(&mut h, Action::Save);
+    s.act(&mut h, Action::Summary);
+    summary(&mut s, &mut h, PanelEvent::Shot(0));
+    // No goodbye: the app just stops here.
+    let mut s = Session::new(&mut h);
+    assert_eq!(s.model.summary.shots.len(), 1);
+    assert!(!s.model.summary.shots[0].kept);
+    write_on_board(&mut s, &mut h);
+    h.clock.seconds += 3600;
+    s.act(&mut h, Action::Save);
+    assert_eq!(s.model.summary.shots.len(), 2);
+    h.clock.seconds += 20 * 3600;
+    h.clock.day += 1;
+    s.act(&mut h, Action::Save);
+    assert_eq!(s.model.summary.shots.len(), 1);
+    let folders = std::fs::read_dir(&h.folder).unwrap().count();
+    assert_eq!(folders, 2);
+}
+
+#[test]
+fn a_new_class_started_by_mistake_can_be_taken_back() {
+    let (mut s, mut h) = start();
+    write_on_board(&mut s, &mut h);
+    s.act(&mut h, Action::Save);
+    summary(&mut s, &mut h, PanelEvent::NewClass);
+    assert!(s.model.summary.shots.is_empty() && s.model.summary.can_go_back);
+    summary(&mut s, &mut h, PanelEvent::Export(Format::Pdf));
+    assert!(h.given.is_empty(), "nothing to export");
+    summary(&mut s, &mut h, PanelEvent::LastClass);
+    assert_eq!(s.model.summary.shots.len(), 1);
+    // A second class in the same minute gets its own folder.
+    summary(&mut s, &mut h, PanelEvent::NewClass);
+    s.act(&mut h, Action::Save);
+    assert_eq!(std::fs::read_dir(&h.folder).unwrap().count(), 2);
+}
+
+#[test]
+fn copies_stay_out_of_the_summary_when_asked() {
+    let (mut s, mut h) = start();
+    summary(&mut s, &mut h, PanelEvent::KeepCopies);
+    s.act(&mut h, Action::Copy);
+    assert!(h.clipboard.is_some());
+    assert!(s.model.summary.shots.is_empty());
+    s.save_all(&mut h);
+    assert!(!Session::new(&mut h).model.summary.keep_copies);
 }

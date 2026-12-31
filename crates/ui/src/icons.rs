@@ -116,6 +116,19 @@ pub fn draw(p: &mut Painter, action: Action, c: Point, size: f32, color: Color) 
             path(&[(7.5, 10.5), (12.0, 15.0), (16.5, 10.5)]);
             path(&[(4.0, 16.0), (4.0, 20.0), (20.0, 20.0), (20.0, 16.0)]);
         }
+        // A page with a picture, on top of others.
+        Action::Summary => {
+            path(&[(8.0, 3.0), (20.5, 3.0), (20.5, 17.0)]);
+            path(&[
+                (6.5, 16.5),
+                (9.2, 12.5),
+                (11.2, 15.0),
+                (12.4, 13.6),
+                (14.2, 16.5),
+            ]);
+            let b = at(3.5, 6.5);
+            p.round_border(bx(b.x, b.y, 13.5 * k, 14.5 * k), 2.0 * k, W * k, color);
+        }
         Action::Clear => {
             path(&[(4.0, 6.5), (20.0, 6.5)]);
             path(&[(9.0, 6.0), (9.0, 3.5), (15.0, 3.5), (15.0, 6.0)]);

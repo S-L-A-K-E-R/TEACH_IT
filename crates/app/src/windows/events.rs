@@ -19,6 +19,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub const CLASS: &str = "TeachItLayer";
 /// Sent by a second copy of the app: show yourself, then it closes.
 pub const WM_WAKE: u32 = WM_APP + 1;
+/// Sent by a background job that is done.
+pub const WM_JOB_DONE: u32 = WM_APP + 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(isize)]
@@ -28,6 +30,7 @@ pub enum Role {
     Pens,
     Colors,
     Board,
+    Summary,
     Tip,
     Toast,
     Picker,
@@ -39,7 +42,7 @@ impl Role {
         use Role::*;
         let id = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
         [
-            Canvas, Toolbar, Pens, Colors, Board, Tip, Toast, Picker, Loupe,
+            Canvas, Toolbar, Pens, Colors, Board, Summary, Tip, Toast, Picker, Loupe,
         ]
         .into_iter()
         .find(|r| *r as isize == id)
@@ -94,6 +97,7 @@ pub enum Event {
     ScreensChanged,
     SessionEnding,
     Wake,
+    JobDone,
 }
 
 thread_local! {
@@ -336,6 +340,10 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         WM_WAKE => {
             push(Event::Wake);
+            0
+        }
+        WM_JOB_DONE => {
+            push(Event::JobDone);
             0
         }
         WM_QUERYENDSESSION => 1,

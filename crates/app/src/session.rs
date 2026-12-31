@@ -1,9 +1,13 @@
 //! Everything the app does, independent of the operating system.
 
 use crate::brand;
+use crate::class::{self, Added, Class};
 use crate::host::{Host, Target};
 use crate::settings::{self, Settings};
 use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
+use std::rc::Rc;
 use teach_core::brush::BrushKind;
 use teach_core::canvas::{Background, Canvas};
 use teach_core::color::Color;
@@ -15,7 +19,7 @@ use teach_core::smoothing::{InkPoint, StrokeBuilder};
 use teach_core::text;
 use teach_ui::flower::Petal;
 use teach_ui::panel::{Event as PanelEvent, BLACKBOARD};
-use teach_ui::{Action, Model, PanelKind, Surface, Tool};
+use teach_ui::{Action, Format, Model, PanelKind, Shot, Summary, Surface, Tool};
 
 const ZOOM_START: f32 = 2.0;
 const ZOOM_MAX: f32 = 12.0;
@@ -29,6 +33,8 @@ const HELD_SHAPE_SIZE: f32 = 24.0;
 /// Time to confirm closing the app.
 const QUIT_SECONDS: f64 = 4.0;
 const RECENT_COLORS: usize = 28;
+/// Room for the pictures of the summary panel, sharp on dense screens.
+const SMALL: (i32, i32) = (150, 100);
 const BOARD_FILE: &str = "board.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +124,7 @@ struct Animation {
 pub struct Session {
     pub settings: Settings,
     pub model: Model,
+    class: Class,
     canvas: Option<Canvas>,
     target: Option<Target>,
     documents: HashMap<(Surface, String), Document>,
@@ -132,6 +139,9 @@ pub struct Session {
     unsaved_board: bool,
     quit_asked: f64,
     saved_settings: Vec<u8>,
+    /// Small versions of the pictures shown in the summary panel.
+    small: HashMap<PathBuf, Rc<Image>>,
+    exporting: Option<Format>,
 }
 
 impl Session {
@@ -161,10 +171,15 @@ impl Session {
             can_redo: false,
             screens: 1,
             screen: settings.screen,
+            summary: Summary {
+                keep_copies: settings.keep_copies,
+                ..Summary::default()
+            },
         };
-        Session {
+        let mut session = Session {
             settings,
             model,
+            class: Class::parse(host.load(class::FILE)),
             canvas: None,
             target: None,
             documents: HashMap::new(),
@@ -179,7 +194,11 @@ impl Session {
             unsaved_board: false,
             quit_asked: f64::NEG_INFINITY,
             saved_settings: Vec::new(),
-        }
+            small: HashMap::new(),
+            exporting: None,
+        };
+        session.show_class();
+        session
     }
 
     // ---- what the host shows ---------------------------------------------
@@ -285,7 +304,15 @@ impl Session {
             Action::Redo => self.edit(|d| d.redo()),
             Action::Clear => self.edit(|d| d.clear()),
             Action::Copy => self.copy(host),
-            Action::Save => self.save_picture(host),
+            Action::Save => self.keep(host),
+            Action::Summary => {
+                let open = self.model.shows(PanelKind::Summary);
+                self.close_panel(PanelKind::Summary);
+                if !open {
+                    self.model.popup = Some(PanelKind::Summary);
+                    self.show_class();
+                }
+            }
             Action::ToggleHidden => {
                 self.model.hidden_from_share = !self.model.hidden_from_share;
                 host.toast(if self.model.hidden_from_share {
@@ -334,6 +361,30 @@ impl Session {
             }
             PanelEvent::Color(c) => self.set_color(c),
             PanelEvent::Close => self.close_panel(kind),
+            PanelEvent::Shot(i) => {
+                self.class.toggle(i);
+                self.class_changed(host);
+            }
+            PanelEvent::Page(page) => {
+                m.summary.page = page;
+                self.show_class();
+            }
+            PanelEvent::KeepCopies => m.summary.keep_copies = !m.summary.keep_copies,
+            PanelEvent::Export(format) => self.export(host, format),
+            PanelEvent::OpenFolder => {
+                if let Some(folder) = self.class.folder() {
+                    host.open_folder(folder);
+                }
+            }
+            PanelEvent::NewClass => {
+                self.class.start_new();
+                self.class_changed(host);
+                host.toast("New class. The pictures before stay in their folder");
+            }
+            PanelEvent::LastClass => {
+                self.class.go_back();
+                self.class_changed(host);
+            }
             PanelEvent::Do(a) => {
                 self.model.popup = None;
                 self.act(host, a);
@@ -948,10 +999,17 @@ impl Session {
 
     fn copy(&mut self, host: &mut dyn Host) {
         self.model.popup = None;
-        let done = self
-            .picture(host)
-            .is_some_and(|image| host.copy_picture(&image));
+        let picture = self.picture(host).map(|image| (image.to_png(), image));
+        let done = picture
+            .as_ref()
+            .is_some_and(|(png, image)| host.copy_picture(image, png));
         self.copied = done;
+        if let Some((png, image)) = picture.filter(|_| done && self.model.summary.keep_copies) {
+            if self.add_to_class(host, &image, &png).is_err() {
+                host.toast("Copied, but it could not be kept for the class summary");
+                return;
+            }
+        }
         host.toast(match (done, self.model.tool) {
             (false, _) => "The copy did not work. Please try again",
             (true, Tool::Pointer) => "Copied. Paste it in the chat with Ctrl+V",
@@ -959,14 +1017,112 @@ impl Session {
         });
     }
 
-    fn save_picture(&mut self, host: &mut dyn Host) {
+    // ---- class summary ---------------------------------------------------
+
+    /// Adds what is displayed to the class summary.
+    fn keep(&mut self, host: &mut dyn Host) {
         self.model.popup = None;
-        let place = self
-            .picture(host)
-            .and_then(|image| host.save_picture(&image));
-        host.toast(&match place {
-            Some(place) => format!("Saved in {place}"),
-            None => "The picture could not be saved".to_string(),
+        let added = match self.picture(host) {
+            Some(image) => self.add_to_class(host, &image, &image.to_png()),
+            None => Err(io::ErrorKind::Other.into()),
+        };
+        let count = match self.class.shots().len() {
+            1 => "1 picture".to_string(),
+            n => format!("{n} pictures"),
+        };
+        host.toast(&match added {
+            Ok(Added::New) => format!("Kept for the class summary: {count}"),
+            Ok(Added::Already) => format!("Already in the class summary: {count}"),
+            Err(_) => "The picture could not be saved. Is the disk full?".to_string(),
+        });
+    }
+
+    fn add_to_class(
+        &mut self,
+        host: &mut dyn Host,
+        image: &Image,
+        png: &[u8],
+    ) -> io::Result<Added> {
+        let root = host.pictures_folder().ok_or(io::ErrorKind::NotFound)?;
+        let added = self.class.add(&root, host.clock(), image, png)?;
+        // The newest picture is the one to see.
+        self.model.summary.page = (self.class.shots().len() - 1) / Summary::PER_PAGE;
+        self.class_changed(host);
+        Ok(added)
+    }
+
+    fn class_changed(&mut self, host: &mut dyn Host) {
+        host.store(class::FILE, &self.class.to_json());
+        self.show_class();
+    }
+
+    /// Brings the summary panel up to date. Small pictures are only read for
+    /// the page on display.
+    fn show_class(&mut self) {
+        let open = self.model.shows(PanelKind::Summary);
+        let summary = &mut self.model.summary;
+        let names = self.class.shots();
+        summary.can_go_back = self.class.can_go_back();
+        summary.shots = names
+            .iter()
+            .map(|s| Shot {
+                small: None,
+                kept: s.kept,
+            })
+            .collect();
+        summary.page = summary.page.min(summary.pages() - 1);
+        if !open {
+            self.small.clear();
+            return;
+        }
+        let visible = summary.visible();
+        let paths: Vec<(usize, PathBuf)> = visible
+            .filter_map(|i| Some((i, self.class.path(i)?)))
+            .collect();
+        self.small.retain(|p, _| paths.iter().any(|(_, q)| q == p));
+        for (i, path) in paths {
+            let small = self.small.get(&path).cloned().or_else(|| {
+                let image = Image::from_png(&std::fs::read(&path).ok()?)?;
+                Some(Rc::new(image.thumbnail(SMALL.0, SMALL.1)))
+            });
+            if let Some(small) = &small {
+                self.small.insert(path, small.clone());
+            }
+            summary.shots[i].small = small;
+        }
+    }
+
+    fn export(&mut self, host: &mut dyn Host, format: Format) {
+        if self.exporting.is_some() {
+            return host.toast("One moment, the last one is not ready yet");
+        }
+        if !self.class.shots().iter().any(|s| s.kept) {
+            return host.toast("Every picture is left out. Click one to take it back");
+        }
+        self.model.popup = None;
+        self.exporting = Some(format);
+        host.toast("Preparing the class summary...");
+        host.run(Box::new(self.class.export(format)));
+    }
+
+    /// The answer to [`Host::run`].
+    pub fn exported(&mut self, host: &mut dyn Host, files: io::Result<Vec<PathBuf>>) {
+        let Some(format) = self.exporting.take() else {
+            return;
+        };
+        let Some(files) = files.ok().filter(|f| !f.is_empty()) else {
+            return host.toast("The summary could not be made. Is the disk full?");
+        };
+        let what = match (format, files.len()) {
+            (Format::Pdf, _) => "PDF ready".to_string(),
+            (_, 1) => "1 picture ready".to_string(),
+            (_, n) => format!("{n} pictures ready"),
+        };
+        self.copied = host.copy_files(&files);
+        host.toast(&if self.copied {
+            format!("{what}. Paste in the chat with Ctrl+V")
+        } else {
+            format!("{what}, in the class folder")
         });
     }
 
@@ -1015,6 +1171,7 @@ impl Session {
         s.brush = m.brush;
         s.smoothing = m.smoothing;
         s.clean_shapes = m.clean_shapes;
+        s.keep_copies = m.summary.keep_copies;
         s.color = m.color;
         s.recent.clone_from(&m.recent);
         s.hidden_from_share = m.hidden_from_share;

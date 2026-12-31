@@ -5,10 +5,14 @@ use super::layered::Layered;
 use super::screen::{self, Monitor};
 use super::{clipboard, files, wide};
 use crate::brand;
-use crate::host::{Host, Target};
+use crate::class::Clock;
+use crate::host::{Host, Job, Target};
 use crate::session::{Button, Key, Phase as Stroke, Pointer, Session};
+use std::io;
 use std::mem::{size_of, zeroed};
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use teach_core::color::Color;
 use teach_core::geom::{pt, IRect, Point};
@@ -129,6 +133,7 @@ struct Desktop {
     pens: Piece,
     colors: Piece,
     board: Piece,
+    summary: Piece,
     tip: Piece,
     toast: Piece,
     picker: Layered,
@@ -145,15 +150,18 @@ struct Desktop {
     /// Our own windows are invisible to screen capture.
     excluded: bool,
     quitting: bool,
+    /// Work going on in the background.
+    job: Option<JoinHandle<io::Result<Vec<PathBuf>>>>,
 }
 
 impl Desktop {
-    fn pieces(&mut self) -> [&mut Piece; 6] {
+    fn pieces(&mut self) -> [&mut Piece; 7] {
         [
             &mut self.toolbar,
             &mut self.pens,
             &mut self.colors,
             &mut self.board,
+            &mut self.summary,
             &mut self.tip,
             &mut self.toast,
         ]
@@ -183,6 +191,7 @@ impl Desktop {
             self.pens.window.hwnd,
             self.colors.window.hwnd,
             self.board.window.hwnd,
+            self.summary.window.hwnd,
         ]
         .contains(&hwnd)
     }
@@ -345,12 +354,34 @@ impl Host for Desktop {
         screen::color_at(area.x0 + x, area.y0 + y)
     }
 
-    fn copy_picture(&mut self, image: &Image) -> bool {
-        clipboard::copy(self.toolbar.window.hwnd, image)
+    fn copy_picture(&mut self, image: &Image, png: &[u8]) -> bool {
+        clipboard::copy(self.toolbar.window.hwnd, image, png)
     }
 
-    fn save_picture(&mut self, image: &Image) -> Option<String> {
-        files::save_picture(image)
+    fn copy_files(&mut self, files: &[PathBuf]) -> bool {
+        clipboard::copy_files(self.toolbar.window.hwnd, files)
+    }
+
+    fn open_folder(&mut self, folder: &Path) {
+        files::open_folder(folder);
+    }
+
+    fn pictures_folder(&mut self) -> Option<PathBuf> {
+        files::pictures_folder()
+    }
+
+    fn clock(&mut self) -> Clock {
+        files::clock()
+    }
+
+    fn run(&mut self, job: Job) {
+        // Window handles are plain numbers for the system, just not for Rust.
+        let toolbar = self.toolbar.window.hwnd as isize;
+        self.job = Some(std::thread::spawn(move || {
+            let result = job();
+            unsafe { PostMessageW(toolbar as HWND, events::WM_JOB_DONE, 0, 0) };
+            result
+        }));
     }
 
     fn paste_into_previous_app(&mut self) {
@@ -408,6 +439,7 @@ fn role_of(kind: PanelKind) -> Role {
         PanelKind::Pens => Role::Pens,
         PanelKind::Colors => Role::Colors,
         PanelKind::Board => Role::Board,
+        PanelKind::Summary => Role::Summary,
     }
 }
 
@@ -428,6 +460,7 @@ impl App {
             pens: Piece::new(Role::Pens, owner),
             colors: Piece::new(Role::Colors, owner),
             board: Piece::new(Role::Board, owner),
+            summary: Piece::new(Role::Summary, owner),
             tip: Piece::new(Role::Tip, owner),
             toast: Piece::new(Role::Toast, owner),
             picker: Layered::new(Role::Picker, owner),
@@ -441,6 +474,7 @@ impl App {
             message: None,
             excluded: false,
             quitting: false,
+            job: None,
         };
         unsafe {
             // A full screen layer is not a full screen app: keep the taskbar
@@ -576,6 +610,7 @@ impl App {
                 };
                 let button = match kind {
                     PanelKind::Board => Action::Board,
+                    PanelKind::Summary => Action::Summary,
                     _ => Action::Draw,
                 };
                 let anchor = toolbar::anchor(&self.session.model, button);
@@ -593,6 +628,7 @@ impl App {
             Role::Pens => &mut self.desk.pens,
             Role::Colors => &mut self.desk.colors,
             Role::Board => &mut self.desk.board,
+            Role::Summary => &mut self.desk.summary,
             Role::Tip => &mut self.desk.tip,
             Role::Toast => &mut self.desk.toast,
             _ => &mut self.desk.toolbar,
@@ -619,6 +655,7 @@ impl App {
                 PanelKind::Pens => &mut self.desk.pens,
                 PanelKind::Colors => &mut self.desk.colors,
                 PanelKind::Board => &mut self.desk.board,
+                PanelKind::Summary => &mut self.desk.summary,
             };
             piece.paint(
                 |s, t| panel::render(model, kind, over, s, t),
@@ -977,6 +1014,12 @@ impl App {
             Event::ScreensChanged => self.screens_changed(),
             Event::SessionEnding => {
                 self.session.save_all(&mut self.desk);
+            }
+            Event::JobDone => {
+                if let Some(result) = self.desk.job.take().and_then(|j| j.join().ok()) {
+                    self.session.exported(&mut self.desk, result);
+                    self.redraw = true;
+                }
             }
             Event::Wake => {
                 self.session.model.collapsed = false;

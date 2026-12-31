@@ -27,7 +27,8 @@ mod lesson {
     use teach_it::settings::Settings;
     use teach_it::windows::events::Role;
     use teach_it::windows::screen::{capture, monitors};
-    use teach_ui::{Action, PanelKind};
+    use teach_ui::panel::Event;
+    use teach_ui::{Action, Format, PanelKind};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
     struct Report {
@@ -113,10 +114,9 @@ mod lesson {
         drag(&wave(pt(300.0, area.height() as f32 * 0.4), 400.0, 60.0));
         let now = r.shot("2-students-see-the-drawing");
         let red = Settings::default().color;
-        r.check(
-            "students see the drawing",
-            count(&now, IRect::new(290, 0, 720, area.y1), red) > 900,
-        );
+        let ink = count(&now, IRect::new(290, 0, 720, area.y1), red);
+        println!("drawing: {ink} pixels");
+        r.check("students see the drawing", ink > 900);
         r.check("the app closes in two clicks", app.quit());
     }
 
@@ -154,7 +154,13 @@ mod lesson {
         // Pen: the end of the stroke must be thicker than its start.
         keys(&[VK_DELETE]);
         let line: Vec<Point> = (0..60)
-            .map(|i| pt(300.0 + i as f32 * 6.0, h * 0.5))
+            // Not straight, or it would become a perfect line of even width.
+            .map(|i| {
+                pt(
+                    300.0 + i as f32 * 6.0,
+                    h * 0.5 + (i as f32 * 0.2).sin() * 30.0,
+                )
+            })
             .collect();
         let injected = pen_stroke(&line);
         let now = r.shot("5-pen");
@@ -224,6 +230,26 @@ mod lesson {
         click(pt(w * 0.6, h * 0.6));
         r.check("the dropper closes", window(Role::Picker).is_none());
 
+        // Class summary: the screen copied before is in, the board joins.
+        keys(&[VK_CONTROL, VK_S]);
+        r.check("two pictures were kept", class().shots().len() == 2);
+        click(button(Action::Summary));
+        r.shot("13-summary");
+        println!("memory with the summary: {:.1} MB", app.usage().0);
+        r.check("the summary opens", window(Role::Summary).is_some());
+        click(summary_button(Event::Export(Format::Pdf)));
+        wait(1000);
+        r.shot("14-pdf-ready");
+        let pdf = class().folder().and_then(|f| {
+            let mut files = std::fs::read_dir(f).ok()?.flatten().map(|e| e.path());
+            files.find(|p| p.extension().is_some_and(|e| e == "pdf"))
+        });
+        r.check("the PDF is there", pdf.is_some());
+        r.check("the PDF can be pasted", clipboard_has_files());
+        if let Some(pdf) = pdf {
+            std::fs::copy(pdf, r.out.join("summary.pdf")).unwrap();
+        }
+
         // Back to the chat.
         keys(&[VK_CONTROL, VK_C]);
         let pastes = chat_pastes();
@@ -239,7 +265,7 @@ mod lesson {
         keys(&[VK_ESCAPE]);
         wait(1500);
         println!("memory after the lesson: {:.1} MB", app.usage().0);
-        r.shot("13-end");
+        r.shot("15-end");
         r.check("the board was saved", data_file("board.json").exists());
         r.check("the app closes again", app.quit());
         r.check("no crash was logged", !data_file("crash.txt").exists());

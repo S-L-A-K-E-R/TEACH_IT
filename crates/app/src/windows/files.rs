@@ -1,17 +1,20 @@
 //! Where things are kept.
 
+use super::wide;
 use crate::brand;
+use crate::class::Clock;
 use std::ffi::c_void;
 use std::fs;
-use std::path::PathBuf;
-use std::ptr::null_mut;
-use teach_core::image::Image;
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use std::time::{SystemTime, UNIX_EPOCH};
 use windows_sys::core::GUID;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_Pictures, FOLDERID_RoamingAppData, SHGetKnownFolderPath,
+    FOLDERID_Pictures, FOLDERID_RoamingAppData, SHGetKnownFolderPath, ShellExecuteW,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 fn known_folder(id: &GUID) -> Option<PathBuf> {
     unsafe {
@@ -46,25 +49,38 @@ pub fn store(name: &str, data: &[u8]) {
     }
 }
 
-/// Saves a dated picture and says where, in words.
-pub fn save_picture(image: &Image) -> Option<String> {
-    let folder = known_folder(&FOLDERID_Pictures)?.join(brand::NAME);
-    fs::create_dir_all(&folder).ok()?;
+/// Where the pictures of all classes go.
+pub fn pictures_folder() -> Option<PathBuf> {
+    Some(known_folder(&FOLDERID_Pictures)?.join(brand::NAME))
+}
+
+pub fn clock() -> Clock {
     let t = unsafe {
         let mut t = std::mem::zeroed();
         GetLocalTime(&mut t);
         t
     };
-    let stem = format!(
-        "{:04}-{:02}-{:02} {:02}h{:02}m{:02}",
-        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
-    );
-    let mut path = folder.join(format!("{stem}.png"));
-    let mut n = 2;
-    while path.exists() {
-        path = folder.join(format!("{stem} ({n}).png"));
-        n += 1;
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    Clock {
+        year: t.wYear,
+        month: t.wMonth,
+        day: t.wDay,
+        hour: t.wHour,
+        minute: t.wMinute,
+        seconds: since.map_or(0, |d| d.as_secs()),
     }
-    fs::write(&path, image.to_png()).ok()?;
-    Some(format!("Pictures, folder {}", brand::NAME))
+}
+
+pub fn open_folder(folder: &Path) {
+    let path = wide(&folder.to_string_lossy());
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            path.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        );
+    }
 }

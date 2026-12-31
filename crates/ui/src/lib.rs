@@ -15,4 +15,4 @@ pub mod theme;
 pub mod tip;
 pub mod toolbar;
 
-pub use model::{Action, Model, PanelKind, Surface, Tool};
+pub use model::{Action, Format, Model, PanelKind, Shot, Summary, Surface, Tool};

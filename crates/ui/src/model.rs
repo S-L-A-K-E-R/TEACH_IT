@@ -2,8 +2,10 @@
 
 use crate::flower::Petal;
 use serde::{Deserialize, Serialize};
+use std::rc::Rc;
 use teach_core::brush::BrushKind;
 use teach_core::color::Color;
+use teach_core::image::Image;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +32,48 @@ pub enum PanelKind {
     Pens,
     Colors,
     Board,
+    Summary,
+}
+
+/// What the class summary can be made into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// One document, a picture per page.
+    Pdf,
+    WebP,
+    Png,
+}
+
+/// A picture of the class summary.
+pub struct Shot {
+    /// Loaded only while its page is shown.
+    pub small: Option<Rc<Image>>,
+    /// Will be in the summary.
+    pub kept: bool,
+}
+
+#[derive(Default)]
+pub struct Summary {
+    pub shots: Vec<Shot>,
+    pub page: usize,
+    /// Copied pictures join the summary by themselves.
+    pub keep_copies: bool,
+    /// A new class was just started, and the one before can come back.
+    pub can_go_back: bool,
+}
+
+impl Summary {
+    pub const PER_PAGE: usize = 9;
+
+    pub fn pages(&self) -> usize {
+        self.shots.len().div_ceil(Self::PER_PAGE).max(1)
+    }
+
+    /// The pictures on the current page.
+    pub fn visible(&self) -> std::ops::Range<usize> {
+        let from = self.page.min(self.pages() - 1) * Self::PER_PAGE;
+        from..(from + Self::PER_PAGE).min(self.shots.len())
+    }
 }
 
 /// Every command of the app, whatever triggers it: button, key or menu.
@@ -51,7 +95,10 @@ pub enum Action {
     Redo,
     Clear,
     Copy,
+    /// Adds what is displayed to the class summary.
     Save,
+    /// Opens the class summary.
+    Summary,
     ToggleHidden,
     NextScreen,
     Quit,
@@ -82,12 +129,16 @@ pub struct Model {
     /// How many screens are connected, and the one worked on, from 0.
     pub screens: usize,
     pub screen: usize,
+    pub summary: Summary,
 }
 
-impl PanelKind {}
-pub const ALL: [PanelKind; 2] = [PanelKind::Pens, PanelKind::Colors];
 impl PanelKind {
-    pub const ALL: [PanelKind; 3] = [PanelKind::Pens, PanelKind::Colors, PanelKind::Board];
+    pub const ALL: [PanelKind; 4] = [
+        PanelKind::Pens,
+        PanelKind::Colors,
+        PanelKind::Board,
+        PanelKind::Summary,
+    ];
 }
 
 impl Model {
@@ -112,7 +163,8 @@ impl Action {
             Action::Redo => "Redo (Ctrl+Y)",
             Action::Clear => "Erase everything (Delete)",
             Action::Copy => "Copy picture for the chat (Ctrl+C)",
-            Action::Save => "Save as a picture (Ctrl+S)",
+            Action::Save => "Keep this for the class summary (Ctrl+S)",
+            Action::Summary => "Class summary: choose and export",
             Action::ToggleHidden => "Show or hide this toolbar for students",
             Action::NextScreen => "Work on the next screen",
             Action::Quit => "Close Teach It",

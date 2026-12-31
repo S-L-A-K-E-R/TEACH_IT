@@ -6,8 +6,8 @@
 use crate::flower::{self, Petal};
 use crate::glass::Glass;
 use crate::icons;
-use crate::model::{Action, Model, PanelKind};
-use crate::painter::{bx, gloss, Box2, Painter};
+use crate::model::{Action, Format, Model, PanelKind, Summary};
+use crate::painter::{bx, gloss, round_rect_distance, Box2, Painter};
 use crate::theme::{self, Theme};
 use teach_core::brush::BrushKind;
 use teach_core::color::Color;
@@ -44,6 +44,15 @@ pub enum Event {
     Petal(Petal),
     Color(Color),
     Do(Action),
+    /// Leaves a picture out of the class summary, or takes it back.
+    Shot(usize),
+    /// Another page of pictures.
+    Page(usize),
+    KeepCopies,
+    Export(Format),
+    OpenFolder,
+    NewClass,
+    LastClass,
     Close,
 }
 
@@ -59,6 +68,15 @@ enum Part {
     Ribbon(Vec<Color>),
     Board(bool),
     CloseBoard,
+    /// How many pictures the class has.
+    Count,
+    Shot(usize),
+    /// Previous or next page of pictures.
+    Turn(usize, bool),
+    KeepCopies,
+    Export(Format),
+    /// A line of text that does something.
+    Row(&'static str, Event),
     /// Small buttons in the empty corners.
     Dropper,
     Close,
@@ -150,7 +168,7 @@ fn parts(m: &Model, kind: PanelKind) -> (Vec<(Part, Box2)>, f32) {
     let corner = |y: f32| bx(w - CORNER - 7.0, y, CORNER, CORNER);
     if m.pinned.contains(&kind) {
         f.parts.push((Part::Close, corner(7.0)));
-        if kind != PanelKind::Colors {
+        if !matches!(kind, PanelKind::Colors | PanelKind::Summary) {
             f.row(Part::Title(title(kind)), 26.0);
             f.parts[1].1.w -= CORNER;
             f.y += 2.0;
@@ -175,6 +193,7 @@ fn parts(m: &Model, kind: PanelKind) -> (Vec<(Part, Box2)>, f32) {
             f.y += 88.0;
             f.row(Part::CloseBoard, 30.0);
         }
+        PanelKind::Summary => summary(&mut f, &m.summary),
         PanelKind::Colors => {
             f.parts
                 .push((Part::Dropper, corner(PAD + FLOWER * 2.0 - CORNER + 10.0)));
@@ -194,6 +213,59 @@ fn parts(m: &Model, kind: PanelKind) -> (Vec<(Part, Box2)>, f32) {
     (f.parts, f.y + PAD)
 }
 
+const SHOT: f32 = 48.0;
+
+fn summary(f: &mut Flow, s: &Summary) {
+    let room = f.w - 2.0 * PAD;
+    f.row(Part::Count, 24.0);
+    // The corner belongs to the button that closes a kept panel.
+    if let Some(count) = f.parts.last_mut() {
+        count.1.w -= CORNER;
+    }
+    if s.shots.is_empty() {
+        f.row(Part::Title("What you copy or keep appears here."), 24.0);
+    } else {
+        let third = room / 3.0;
+        for (n, i) in s.visible().enumerate() {
+            let (x, y) = ((n % 3) as f32, (n / 3) as f32);
+            let b = bx(PAD + x * third, f.y + y * SHOT, third, SHOT);
+            f.parts.push((Part::Shot(i), b));
+        }
+        f.y += SHOT * s.visible().len().div_ceil(3) as f32 + 2.0;
+        let pages = s.pages();
+        let mut hint = bx(PAD, f.y, room, 24.0);
+        if pages > 1 {
+            hint.w -= 56.0;
+            for (x, next) in [(room - 56.0, false), (room - 28.0, true)] {
+                let to = if next { s.page + 1 } else { s.page + pages - 1 } % pages;
+                f.parts
+                    .push((Part::Turn(to, next), bx(PAD + x, f.y, 28.0, 24.0)));
+            }
+        }
+        f.parts
+            .push((Part::Title("Click one to leave it out"), hint));
+        f.y += 28.0;
+        for (i, format) in [Format::Pdf, Format::WebP, Format::Png]
+            .into_iter()
+            .enumerate()
+        {
+            let b = bx(PAD + i as f32 * third, f.y, third, 32.0);
+            f.parts.push((Part::Export(format), b));
+        }
+        f.y += 36.0;
+    }
+    f.row(Part::KeepCopies, ROW);
+    if s.can_go_back {
+        f.row(
+            Part::Row("Back to the class before", Event::LastClass),
+            30.0,
+        );
+    } else if !s.shots.is_empty() {
+        f.row(Part::Row("Open the folder", Event::OpenFolder), 30.0);
+        f.row(Part::Row("Start a new class", Event::NewClass), 30.0);
+    }
+}
+
 /// Width and height in units.
 pub fn size(m: &Model, kind: PanelKind) -> Point {
     pt(width(kind), parts(m, kind).1)
@@ -204,13 +276,14 @@ fn title(kind: PanelKind) -> &'static str {
         PanelKind::Pens => "Pens",
         PanelKind::Colors => "Colors",
         PanelKind::Board => "Board",
+        PanelKind::Summary => "Class summary",
     }
 }
 
 fn part_at(m: &Model, kind: PanelKind, p: Point) -> Option<(Part, Box2)> {
     parts(m, kind).0.into_iter().find(|(part, b)| {
         let round = *part != Part::Flower || p.distance(b.center()) < FLOWER + 3.0;
-        b.contains(p) && round && !matches!(part, Part::Title(_))
+        b.contains(p) && round && !matches!(part, Part::Title(_) | Part::Count)
     })
 }
 
@@ -254,6 +327,11 @@ fn click(part: &Part, x: f32, w: f32) -> Option<Event> {
             let i = (x / w * colors.len() as f32) as usize;
             colors.get(i).copied().map(Event::Color)
         }
+        Part::Shot(i) => Some(Event::Shot(*i)),
+        Part::Turn(page, _) => Some(Event::Page(*page)),
+        Part::KeepCopies => Some(Event::KeepCopies),
+        Part::Export(format) => Some(Event::Export(*format)),
+        Part::Row(_, event) => Some(*event),
         Part::Dropper => Some(Event::Do(Action::PickColor)),
         Part::Close => Some(Event::Close),
         _ => None,
@@ -323,6 +401,48 @@ fn draw(p: &mut Painter, m: &Model, part: &Part, b: Box2, hover: Option<Point>) 
             let w = teach_core::text::measure(name, 12.5).x;
             p.text(name, mid.x - w / 2.0, mid.y, 12.5, theme.ink);
         }
+        Part::Count => {
+            let all = m.summary.shots.len();
+            let kept = m.summary.shots.iter().filter(|s| s.kept).count();
+            let s = match (all, all - kept) {
+                (0, _) => title(PanelKind::Summary).to_string(),
+                (1, 0) => "Class summary: 1 picture".to_string(),
+                (_, 0) => format!("Class summary: {all} pictures"),
+                _ => format!("Class summary: {kept} of {all} pictures"),
+            };
+            p.text(&s, b.x + 2.0, mid.y - 1.0, 12.5, theme.ink);
+        }
+        Part::Shot(i) => shot(p, &m.summary.shots[*i], b.inset(2.5), hot),
+        Part::Turn(_, next) => {
+            back(p, false);
+            let d = if *next { 3.0 } else { -3.0 };
+            let tip = mid + pt(d, 0.0);
+            let arrow = [mid + pt(-d, -5.0), tip, mid + pt(-d, 5.0)];
+            p.line(&arrow, 1.8, theme.ink);
+        }
+        Part::Export(format) => {
+            // The PDF is what most classes need, so it stands out.
+            let ink = back(p, *format == Format::Pdf);
+            if *format != Format::Pdf {
+                p.round_border(b.inset(1.5), 10.5, 1.0, theme.faint);
+            }
+            let name = match format {
+                Format::Pdf => "One PDF",
+                Format::WebP => "WebP",
+                Format::Png => "PNG",
+            };
+            let w = teach_core::text::measure(name, 12.5).x;
+            p.text(name, mid.x - w / 2.0, mid.y, 12.5, ink);
+        }
+        Part::Row(name, _) => {
+            back(p, false);
+            p.text(name, b.x + 2.0, mid.y, 12.5, theme.ink);
+        }
+        Part::KeepCopies => {
+            back(p, false);
+            p.text("Also keep what I copy", b.x + 2.0, mid.y, 12.5, theme.ink);
+            switch(p, pt(b.x + b.w - 19.0, mid.y), m.summary.keep_copies);
+        }
         Part::CleanShapes => {
             back(p, false);
             p.text("Make my shapes perfect", b.x + 2.0, mid.y, 12.5, theme.ink);
@@ -388,6 +508,40 @@ fn ribbon(p: &mut Painter, b: Box2, colors: &[Color], current: Color, hover: Opt
     }
 }
 
+/// A picture of the class. Left out, it fades behind a cross.
+fn shot(p: &mut Painter, shot: &crate::model::Shot, b: Box2, hot: bool) {
+    let px = 1.0 / p.scale;
+    let theme = p.theme;
+    p.round_rect(b, 6.0, theme.faint, 0.5);
+    if let Some(image) = &shot.small {
+        // Fills the frame; what sticks out on one side is cut.
+        let k = (image.w as f32 / b.w).min(image.h as f32 / b.h);
+        let half = pt(image.w as f32, image.h as f32) * 0.5;
+        let strength = if shot.kept { 1.0 } else { 0.25 };
+        p.shade(b, |q| {
+            let at = half + (q - b.center()) * k;
+            let c = image.color_at(at.x as i32, at.y as i32)?;
+            let d = round_rect_distance(b, 6.0, q);
+            Some((c, (0.5 - d / px).clamp(0.0, 1.0) * strength))
+        });
+    }
+    let rim = if hot { theme.ink } else { theme.soft };
+    p.round_border(b, 6.0, if hot { 1.8 } else { 1.0 }, rim);
+    if !shot.kept || hot {
+        // Shows what a click does, or did.
+        let c = pt(b.x + b.w - 9.0, b.y + 9.0);
+        p.disc(c, 7.0, Color::BLACK);
+        let d = 2.6;
+        if shot.kept || !hot {
+            p.line(&[c + pt(-d, -d), c + pt(d, d)], 1.5, Color::WHITE);
+            p.line(&[c + pt(d, -d), c + pt(-d, d)], 1.5, Color::WHITE);
+        } else {
+            p.line(&[c + pt(-d, 0.0), c + pt(d, 0.0)], 1.5, Color::WHITE);
+            p.line(&[c + pt(0.0, -d), c + pt(0.0, d)], 1.5, Color::WHITE);
+        }
+    }
+}
+
 const KNOB: Color = teach_core::color::rgb(236, 240, 250);
 
 fn switch(p: &mut Painter, c: Point, on: bool) {
@@ -450,7 +604,8 @@ fn slider(p: &mut Painter, b: Box2, left: &str, right: &str, t: f32) {
 mod tests {
     use super::*;
     use crate::glass::{compose, Backdrop};
-    use crate::model::{Surface, Tool};
+    use crate::model::{Shot, Surface, Tool};
+    use std::rc::Rc;
 
     fn model() -> Model {
         let color = teach_core::color::rgb(229, 57, 53);
@@ -491,13 +646,23 @@ mod tests {
             can_redo: false,
             screens: 2,
             screen: 0,
+            summary: Summary {
+                shots: (0..11)
+                    .map(|i| Shot {
+                        small: Some(Rc::new(lesson(i % 2 == 0).thumbnail(140, 90))),
+                        kept: i != 4,
+                    })
+                    .collect(),
+                keep_copies: true,
+                ..Summary::default()
+            },
         }
     }
 
     #[test]
     fn parts_never_overlap_or_leave_the_panel() {
         let m = model();
-        for kind in [PanelKind::Pens, PanelKind::Colors] {
+        for kind in PanelKind::ALL {
             let (parts, h) = parts(&m, kind);
             // Buttons may use the corners the flower leaves empty.
             let parts: Vec<_> = parts.iter().filter(|p| p.0 != Part::Flower).collect();

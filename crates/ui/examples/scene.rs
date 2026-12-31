@@ -129,6 +129,7 @@ fn model(surface: Surface, color: Color) -> Model {
         can_redo: false,
         screens: 2,
         screen: 0,
+        summary: Default::default(),
     }
 }
 
