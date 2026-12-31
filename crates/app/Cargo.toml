@@ -40,5 +40,9 @@ windows-sys = { version = "0.101", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Only for examples/drive.rs, the end-to-end check on a real desktop.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.101", features = ["Win32_System_ProcessStatus"] }
+
 [build-dependencies]
 winresource = "0.1"

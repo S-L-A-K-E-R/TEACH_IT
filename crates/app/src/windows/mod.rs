@@ -4,10 +4,10 @@
 
 mod app;
 mod clipboard;
-mod events;
+pub mod events;
 mod files;
 mod layered;
-mod screen;
+pub mod screen;
 
 pub use app::run;
 

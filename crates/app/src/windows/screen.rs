@@ -102,7 +102,7 @@ pub fn color_at(x: i32, y: i32) -> Option<Color> {
 }
 
 /// A bitmap whose pixels we and the system can both touch, top row first.
-pub struct Dib {
+pub(super) struct Dib {
     pub dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,

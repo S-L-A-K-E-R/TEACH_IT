@@ -215,7 +215,12 @@ fn pen(hwnd: HWND, role: Role, msg: u32, w: WPARAM) -> bool {
     }
 }
 
-pub unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+pub(super) unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+) -> LRESULT {
     let Some(role) = Role::of(hwnd) else {
         return DefWindowProcW(hwnd, msg, w, l);
     };
