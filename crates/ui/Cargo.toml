@@ -1,0 +1,10 @@
+[package]
+name = "teach-ui"
+description = "The floating toolbar and its panels, drawn into plain pixels. No operating system code."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+teach-core.workspace = true
+serde.workspace = true
