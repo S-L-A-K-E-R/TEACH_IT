@@ -110,6 +110,8 @@ mod lesson {
             count(&now, place, PAPER) == count(before, place, PAPER),
         );
         shortcut('1');
+        r.check("a shortcut starts drawing", window(Role::Canvas).is_some());
+        println!("pens: {:?}", window(Role::Pens));
         let area = monitors()[0].area;
         drag(&wave(pt(300.0, area.height() as f32 * 0.4), 400.0, 60.0));
         let now = r.shot("2-students-see-the-drawing");
@@ -117,6 +119,19 @@ mod lesson {
         let ink = count(&now, IRect::new(290, 0, 720, area.y1), red);
         println!("drawing: {ink} pixels");
         r.check("students see the drawing", ink > 900);
+        if ink == 0 {
+            println!("canvas after: {:?}", window(Role::Canvas));
+            click(button(Action::Draw));
+            println!("canvas after click: {:?}", window(Role::Canvas));
+            drag(&wave(pt(300.0, area.height() as f32 * 0.6), 400.0, 60.0));
+            let now = r.shot("2b-second-try");
+            println!("second try: {}", count(&now, area, red));
+            keys(&[VK_CONTROL, VK_S]);
+            println!("kept: {}", class().shots().len());
+            if let Some(p) = class().path(0) {
+                std::fs::copy(p, r.out.join("2c-kept.png")).unwrap();
+            }
+        }
         r.check("the app closes in two clicks", app.quit());
     }
 
