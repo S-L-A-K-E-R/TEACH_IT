@@ -1,6 +1,7 @@
 //! Draws the interface over a pretend lesson, to judge its size and look
 //! without Windows: `cargo run -p teach-ui --example scene -- out_folder`.
 
+use std::rc::Rc;
 use teach_core::brush::BrushKind;
 use teach_core::canvas::{Background, Canvas};
 use teach_core::color::{rgb, Color};
@@ -12,13 +13,14 @@ use teach_core::smoothing::InkPoint;
 use teach_ui::flower::Petal;
 use teach_ui::glass::{self, Backdrop, Glass};
 use teach_ui::painter::{bx, Painter};
-use teach_ui::{panel, theme, toolbar, Model, PanelKind, Surface, Tool};
+use teach_ui::{panel, theme, toolbar, Model, PanelKind, Shot, Surface, Tool};
 
 const W: i32 = 1920;
 const H: i32 = 1080;
 
 fn main() {
     let dir = std::env::args().nth(1).unwrap_or_else(|| ".".into());
+    let mut shots = Vec::new();
     for (name, surface) in [("desktop", Surface::Screen), ("blackboard", Surface::Board)] {
         let (background, doc, color) = match surface {
             Surface::Screen => (Background::Picture(desktop()), notes(), rgb(229, 57, 53)),
@@ -30,7 +32,16 @@ fn main() {
         };
         let mut screen = Image::new(W, H);
         Canvas::new(W, H, background).compose(&doc, &mut screen.data);
-        let m = model(surface, color);
+        // The two scenes, a few times over, stand for the pictures of a class.
+        shots.push(Rc::new(screen.thumbnail(150, 100)));
+        let mut m = model(surface, color);
+        m.summary.keep_copies = true;
+        m.summary.shots = (0..5)
+            .map(|i| Shot {
+                small: Some(shots[i % shots.len()].clone()),
+                kept: i != 2,
+            })
+            .collect();
         let t = theme::DARK;
         put(
             &mut screen,
@@ -55,6 +66,15 @@ fn main() {
                 panel::glass(None),
                 t,
                 (52, 230),
+            );
+        }
+        if m.shows(PanelKind::Summary) {
+            put(
+                &mut screen,
+                |t| panel::render(&m, PanelKind::Summary, None, 1.0, t),
+                panel::glass(None),
+                t,
+                (52, 560),
             );
         }
         std::fs::write(format!("{dir}/{name}.png"), screen.to_png()).expect("writable folder");
@@ -98,7 +118,11 @@ fn model(surface: Surface, color: Color) -> Model {
     Model {
         tool: Tool::Draw,
         surface,
-        popup: (surface == Surface::Screen).then_some(PanelKind::Pens),
+        popup: Some(if surface == Surface::Screen {
+            PanelKind::Pens
+        } else {
+            PanelKind::Summary
+        }),
         pinned: vec![PanelKind::Colors],
         dark_board: true,
         collapsed: false,

@@ -1330,7 +1330,7 @@ impl Session {
 
     /// The clean version of a drawing, if the user wants it and it is a shape.
     fn clean_shape(&self, points: &[InkPoint], brush: BrushKind, smallest: f32) -> Option<Item> {
-        if !self.model.clean_shapes || brush == BrushKind::Highlighter {
+        if !self.model.clean_shapes {
             return None;
         }
         let centers: Vec<Point> = points.iter().map(|q| q.p).collect();
